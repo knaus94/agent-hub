@@ -73,7 +73,9 @@
 .limits-chip {
    display: inline-flex;
    align-items: center;
+   max-width: 100%;
    gap: var(--space-1);
+   overflow-wrap: anywhere;
    color: var(--color-text-muted);
    font-size: var(--text-xs);
    font-weight: 600;
@@ -236,4 +238,10 @@
    .limits-meter-fill {
       transition: none;
    }
+}
+
+.limits-meter-reset {
+   grid-column: 2 / -1;
+   color: var(--color-text-muted);
+   text-align: end;
 }

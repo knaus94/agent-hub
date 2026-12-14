@@ -1,11 +1,12 @@
-import { Check, ChevronDown, FolderGit2, Search, X } from 'lucide-react';
-import { useId, useRef, useState } from 'react';
+import { Check, ChevronDown, FolderGit2 } from 'lucide-react';
+import { useState } from 'react';
 import type { ProjectOption } from '../../shared/protocol.ts';
 import { t } from '../../shared/i18n';
 import { Sheet } from '../../shared/ui/sheet';
+import { PickerSearch } from './picker-search';
 import './pickers.css';
 
-// The directory a new chat works in, shown as a chip inside the composer.
+// The directory a new chat works in, shown as a chip under the new chat's greeting.
 export function ProjectPicker({
    projects,
    value,
@@ -17,8 +18,6 @@ export function ProjectPicker({
 }) {
    const [open, setOpen] = useState(false);
    const [query, setQuery] = useState('');
-   const search = useRef<HTMLInputElement>(null);
-   const searchId = useId();
    const current = projects.find((option) => option.path === value);
    const needle = query.trim().toLowerCase();
    const shown = needle ? projects.filter((option) => option.path.toLowerCase().includes(needle)) : projects;
@@ -36,34 +35,7 @@ export function ProjectPicker({
             <ChevronDown className="picker-chip-icon" aria-hidden="true" />
          </button>
          <Sheet open={open} title={t('picker.project')} onClose={close}>
-            <div className="picker-search">
-               <Search className="picker-chip-icon" aria-hidden="true" />
-               <label className="visually-hidden" htmlFor={searchId}>
-                  {t('picker.search')}
-               </label>
-               <input
-                  ref={search}
-                  id={searchId}
-                  className="picker-search-input"
-                  type="search"
-                  value={query}
-                  placeholder={t('picker.search')}
-                  onChange={(event) => setQuery(event.target.value)}
-               />
-               {query && (
-                  <button
-                     className="picker-search-clear"
-                     type="button"
-                     aria-label={t('picker.clear')}
-                     onClick={() => {
-                        setQuery('');
-                        search.current?.focus();
-                     }}
-                  >
-                     <X className="picker-chip-icon" aria-hidden="true" />
-                  </button>
-               )}
-            </div>
+            <PickerSearch value={query} label={t('picker.search')} onChange={setQuery} />
             {shown.length === 0 && <p className="picker-empty">{t('picker.nothing')}</p>}
             <ul className="picker-options">
                {shown.map((option) => (

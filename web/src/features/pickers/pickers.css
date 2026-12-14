@@ -192,6 +192,11 @@
    font-size: var(--text-input);
 }
 
+/* The field's own clear button would stand beside the picker's. */
+.picker-search-input::-webkit-search-cancel-button {
+   appearance: none;
+}
+
 .picker-search-clear {
    display: grid;
    place-items: center;

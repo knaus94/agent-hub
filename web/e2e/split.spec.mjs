@@ -34,6 +34,8 @@ test('two chats work at once, each in its own pane', async ({ page }) => {
 
 test('panes open beside while there is room and follow the width', async ({ page }) => {
    for (const title of ['раз', 'два', 'три', 'четыре']) await startChat(page, title);
+   // The last chat is listed a moment after it opens; rows moving down then would slip out from under the pointer.
+   await expect(rowOf(page, 'четыре')).toBeVisible();
    for (const title of ['раз', 'два']) {
       await rowOf(page, title).hover();
       await rowOf(page, title).getByRole('button', { name: 'Открыть рядом' }).click();

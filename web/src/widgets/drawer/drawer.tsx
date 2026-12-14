@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useDialog } from '../../shared/lib/use-dialog';
 import { useHub } from '../../entities/hub/hub-store';
 import { t } from '../../shared/i18n';
 import { useWide } from '../../shared/lib/use-wide';
@@ -11,26 +11,10 @@ export function Drawer() {
    const wide = useWide();
    const open = useHub((state) => state.drawerOpen);
    const close = useHub((state) => state.closeDrawer);
-   const dialog = useRef<HTMLDialogElement>(null);
-   const panel = useRef<HTMLDivElement>(null);
-
-   useEffect(() => {
-      const element = dialog.current;
-      if (!element) return;
-      // Focus goes to the panel, as in the sheet: on the first button Safari draws its focus ring as the list opens.
-      panel.current?.setAttribute('autofocus', '');
-      if (open && !element.open) element.showModal();
-      if (!open && element.open) element.close();
-   }, [open]);
+   const { dialog, panel, events } = useDialog(open, close);
 
    return (
-      <dialog
-         ref={dialog}
-         className="drawer"
-         aria-label={t('list.title')}
-         onClose={close}
-         onClick={(event) => event.target === dialog.current && close()}
-      >
+      <dialog ref={dialog} className="drawer" aria-label={t('list.title')} {...events}>
          <div ref={panel} className="drawer-panel" tabIndex={-1}>
             <SessionList dock={wide ? 'pin' : undefined} />
          </div>

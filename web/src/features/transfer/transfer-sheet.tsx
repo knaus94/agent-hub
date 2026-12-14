@@ -30,6 +30,7 @@ export function TransferSheet() {
                   <ShimmerText>{t(current?.busy ? 'transfer.busy' : 'transfer.loading')}</ShimmerText>
                </p>
             )}
+            {current?.targets?.length === 0 && <p className="transfer-hint">{t('transfer.noAgents')}</p>}
             {current?.targets && (
                <ul className="transfer-list">
                   {current.targets.map((target) => {

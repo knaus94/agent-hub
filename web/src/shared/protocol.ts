@@ -81,12 +81,16 @@ export type Entry =
    | { kind: 'notice'; id: string; code: NoticeCode; detail: string | null }
    | QuestionEntry;
 
+export type QueueItem = { id: string; text: string; files?: string[]; editor?: 'self' | 'other'; review: boolean };
+
 export type PlanItem = { content: string; status: 'pending' | 'in_progress' | 'completed' };
 
 // What a message to the chat may carry besides text: links to project files, and pictures and files from the device.
 export type Attach = { links: boolean; images: boolean; files: boolean };
 
 export type SessionSummary = {
+   parentId?: string;
+   childState?: string;
    id: string;
    agent: AgentKind;
    label: string;
@@ -100,12 +104,24 @@ export type SessionSummary = {
    updatedAt: number;
    model: string | null;
    mode: string | null;
+   compactPercent: number;
    context: { used: number; size: number } | null;
    plan: PlanItem[];
    // Archived here or in Zed: listed apart, under the archive.
    archived: boolean;
+   // Listed first, above the projects.
+   favorite: boolean;
    attach: Attach;
+   // Set when the chat works in a git worktree of a project rather than in the project itself.
+   worktree: Worktree | null;
 };
+
+// A project's git worktree: project is the path of the project's own checkout, branch the branch checked out in it.
+export type Worktree = { project: string; branch: string | null };
+
+// A branch a new chat can work on; worktree: checked out already, in the project or in a worktree, so picking it makes
+// nothing new.
+export type BranchOption = { name: string; worktree: boolean };
 
 // A button the user made: it sends its text to the chat, or puts it in the composer to finish. agents lists the
 // kinds of agent it is offered for; empty means every agent.
@@ -114,6 +130,7 @@ export type QuickAction = { id: string; label: string; text: string; agents: Age
 // A subscription account the agents run on. error: "login" when its CLI has to sign in again, "unavailable" when the
 // service did not answer; limits are then the last ones read, at checked.
 export type LimitAccount = {
+   labels: string[];
    id: string;
    agent: AgentKind;
    email: string;
@@ -122,10 +139,10 @@ export type LimitAccount = {
    limits: Limit[];
 };
 
-// One limit of an account: the whole subscription's week, or a model's own share. Times are Unix milliseconds.
-export type Limit = { kind: 'week' | 'model'; model?: string; percent: number; resetsAt: number; window: number; active: boolean };
+// A five-hour or weekly subscription window, or a model's share. Times are Unix milliseconds.
+export type Limit = { kind: 'week' | 'short' | 'model'; model?: string; percent: number; resetsAt: number; window: number; active: boolean };
 
-// Why a Markdown file of a chat's project was not given: no such file, not Markdown or outside the project, too large.
+// Why a file could not be read: missing, inaccessible or not Markdown, or too large.
 export type FileError = 'missing' | 'denied' | 'large';
 
 export type AgentOption = { id: string; agent: AgentKind; label: string; account: string | null };
@@ -146,23 +163,29 @@ export type ServerMessage =
         push: string;
      }
    // Voice input: a ticket to upload one recording, then its text a piece at a time, then its end.
+   // The agents a new chat may start with, again after Zed's settings change.
+   | { type: 'agents'; agents: AgentOption[] }
    | { type: 'transfer-options'; sessionId: string; targets: TransferTarget[] }
-   | { type: 'transferred'; from: string; sessionId: string }
+   | { type: 'transferred'; from: string; sessionId: string; listedInZed?: boolean }
    | { type: 'file'; sessionId: string; path: string; text: string | null; error: FileError | null }
    | { type: 'ticket'; ticket?: string; error?: string }
    | { type: 'project-files'; sessionId: string; query: string; paths: string[] }
    | { type: 'voice-text'; ticket: string; text: string }
    | { type: 'voice-end'; ticket: string; error?: string }
+   | { type: 'queue'; sessionId: string; items: QueueItem[] }
    | { type: 'quick'; actions: QuickAction[] }
    | { type: 'limits'; accounts: LimitAccount[] }
    | { type: 'denied'; reason: DeniedReason }
    | { type: 'session'; token: string }
-   | { type: 'sessions'; sessions: SessionSummary[] }
+   | { type: 'sessions' | 'session-updates'; sessions: SessionSummary[] }
    // The chat's entries from index start on; "older" is the page that ends where they begin.
    | { type: 'timeline'; sessionId: string; start: number; entries: Entry[] }
    | { type: 'older'; sessionId: string; start: number; entries: Entry[] }
    | { type: 'patch'; sessionId: string; changes: { index: number; entry: Entry }[] }
-   | { type: 'prepared'; agentId: string; cwd: string; sessionId: string; attach: Attach }
+   // branch: the branch asked for, the chat then working in its worktree; null for the project's own directory.
+   | { type: 'prepared'; agentId: string; cwd: string; branch: string | null; sessionId: string; attach: Attach }
+   // The branches of a project, the latest first; current is the one its own directory is on. None outside git.
+   | { type: 'branches'; cwd: string; current: string | null; branches: BranchOption[] }
    | { type: 'commands'; sessionId: string; commands: Command[] }
    | { type: 'options'; sessionId: string; options: ConfigOption[] }
    | {
@@ -171,26 +194,42 @@ export type ServerMessage =
         reason:
            | 'offline'
            | 'steer-failed'
+           | 'rename-failed'
+           | 'compaction-failed'
+           | 'compact-failed'
+           | 'favorite-failed'
+           | 'queue-edit-open'
+           | 'queue-edit-unavailable'
+           | 'queue-failed'
+           | 'queue-wait'
            | 'send-failed'
            | 'start-failed'
+           | 'worktree-failed'
            | 'answer-failed'
            | 'configure-failed'
+           | 'zed-register-failed'
            | 'transfer-failed'
            | 'transfer-running';
      };
 
 export type ClientMessage =
-   | { type: 'auth'; token: string }
-   | { type: 'auth'; code: string }
+   | { type: 'auth'; token: string; sessionUpdates: boolean }
+   | { type: 'auth'; code: string; sessionUpdates: boolean }
    | { type: 'logout' }
    // The chats on screen, side by side. from: the first entry this browser already holds, kept on a reconnect.
    | { type: 'view'; panes: { sessionId: string; from?: number }[] }
    | { type: 'older'; sessionId: string; before: number }
+   | { type: 'rename'; sessionId: string; text: string }
    | { type: 'archive'; sessionId: string; archived: boolean }
+   | { type: 'compaction'; sessionId: string; percent: number }
+   | { type: 'favorite'; sessionId: string; favorite: boolean }
    | { type: 'quick'; actions: QuickAction[] }
    | { type: 'send'; sessionId: string; text: string }
+   | { type: 'queue-now' | 'queue-remove' | 'queue-edit' | 'queue-cancel-edit'; sessionId: string; entryId: string }
    | { type: 'cancel'; sessionId: string }
-   | { type: 'prepare'; agentId: string; cwd: string }
+   // branch: work on this branch in a worktree of its own, found or made; without it, in the project's own directory.
+   | { type: 'prepare'; agentId: string; cwd: string; branch?: string }
+   | { type: 'branches'; cwd: string }
    | { type: 'answer'; sessionId: string; entryId: string; response: QuestionResponse }
    | { type: 'configure'; sessionId: string; configId: string; value: string | boolean }
    | { type: 'ticket' }
@@ -199,7 +238,7 @@ export type ClientMessage =
    | { type: 'limits' }
    | { type: 'transfer-options'; sessionId: string }
    | { type: 'transfer'; sessionId: string; agentId: string }
-   // A Markdown file of the chat's project, by its path in the project, its absolute path or one starting with ~/.
+   // A Markdown path relative to the chat's directory, absolute, or starting with ~/.
    | { type: 'file'; sessionId: string; path: string }
    // Whether the page is on screen: a chat open on a visible page is not notified of.
    | { type: 'visible'; visible: boolean }

@@ -1,5 +1,6 @@
+import { useDialog } from '../lib/use-dialog';
 import { X } from 'lucide-react';
-import { useEffect, useId, useRef, type ReactNode } from 'react';
+import { useId, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { t } from '../i18n';
 import './sheet.css';
@@ -23,34 +24,18 @@ export function Sheet({
    size?: 'picker' | 'document';
    children: ReactNode;
 }) {
-   const dialog = useRef<HTMLDialogElement>(null);
-   const panel = useRef<HTMLDivElement>(null);
    const titleId = useId();
-
-   useEffect(() => {
-      const element = dialog.current;
-      if (!element) return;
-      // React's autoFocus calls focus() on mount instead of setting the attribute the dialog looks for when it opens.
-      panel.current?.setAttribute('autofocus', '');
-      if (open && !element.open) element.showModal();
-      if (!open && element.open) element.close();
-   }, [open]);
+   const { dialog, panel, dismiss, events } = useDialog(open, onClose);
 
    return createPortal(
-      <dialog
-         ref={dialog}
-         className="sheet"
-         aria-labelledby={titleId}
-         onClose={onClose}
-         onClick={(event) => event.target === dialog.current && onClose()}
-      >
+      <dialog ref={dialog} className="sheet" aria-labelledby={titleId} {...events}>
          <div ref={panel} className="sheet-panel" data-size={size} tabIndex={-1}>
             <span className="sheet-grip" aria-hidden="true" />
             <h2 className="sheet-title" id={titleId} data-size={size}>
                {title}
             </h2>
             {size === 'document' && (
-               <button className="sheet-close" type="button" onClick={onClose} aria-label={t('sheet.close')} title={t('sheet.close')}>
+               <button className="sheet-close" type="button" onClick={dismiss} aria-label={t('sheet.close')} title={t('sheet.close')}>
                   <X className="sheet-close-icon" aria-hidden="true" />
                </button>
             )}

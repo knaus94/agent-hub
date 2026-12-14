@@ -130,6 +130,8 @@ async function handle(message) {
          if (attached.length > 0) say(params.sessionId, `Получено: ${attached.join(', ')}. `);
          return write({ id, result: { stopReason: await prompt(params.sessionId, text) } });
       }
+      case '_session/steering':
+         return write({ id, result: { outcome: 'injected' } });
       case 'session/cancel':
          cancelled.add(params.sessionId);
          return;

@@ -1,0 +1,71 @@
+.compact-setting {
+   display: grid;
+   gap: var(--space-2);
+   margin-block-end: var(--space-4);
+   padding: var(--space-3);
+   border-radius: var(--radius-lg);
+   background: var(--color-surface-raised);
+   accent-color: var(--color-accent);
+}
+
+.compact-setting-title,
+.compact-setting-range {
+   display: flex;
+   align-items: center;
+   gap: var(--space-2);
+   min-height: var(--size-mark);
+   font-size: var(--text-sm);
+   font-weight: 600;
+}
+
+.compact-setting-title input {
+   width: var(--size-icon);
+   height: var(--size-icon);
+   margin: 0;
+}
+
+.compact-setting-range {
+   font-variant-numeric: tabular-nums;
+}
+
+.compact-setting-range input {
+   flex: 1;
+   min-width: 0;
+   height: var(--size-mark);
+   margin: 0;
+}
+
+.compact-setting-note,
+.compact-setting-error {
+   margin: 0;
+   color: var(--color-text-muted);
+   font-size: var(--text-xs);
+}
+
+.compact-setting-error {
+   color: var(--color-danger);
+}
+
+.compact-setting-save {
+   justify-self: end;
+   min-height: var(--size-mark);
+   padding-inline: var(--space-3);
+   border: 0;
+   border-radius: var(--radius-md);
+   background: var(--color-accent);
+   color: var(--color-on-accent);
+   font: inherit;
+   font-size: var(--text-sm);
+   cursor: pointer;
+}
+
+.compact-setting-save:disabled {
+   background: var(--color-surface-hover);
+   color: var(--color-text-faint);
+}
+
+@media (hover: hover) {
+   .compact-setting-save:hover:enabled {
+      background: var(--color-accent-strong);
+   }
+}

@@ -7,10 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
-
-// Markdown files of a chat's project, for reading the plans and briefs its agent writes. Only Markdown inside the
-// directory the chat works in is served; os.Root keeps symbolic links and ".." from leading out of it.
 
 const fileLimit = 1 << 20
 
@@ -19,11 +17,11 @@ type fileMessage struct {
 	SessionID string  `json:"sessionId"`
 	Path      string  `json:"path"`
 	Text      *string `json:"text"`
-	// Error is "missing", "denied" (not Markdown, or outside the project) or "large".
+	// Error is "missing", "denied" or "large".
 	Error *string `json:"error"`
 }
 
-// sendFile answers a browser with a Markdown file of a chat's project. The caller holds s.mu.
+// sendFile answers a browser with a Markdown file. The caller holds s.mu.
 func (s *Server) sendFile(c *client, sessionID, path string) {
 	cwd := s.timeline.Cwd(sessionID)
 	go func() {
@@ -37,46 +35,47 @@ func (s *Server) sendFile(c *client, sessionID, path string) {
 	}()
 }
 
-// readMarkdown reads a Markdown file by its path in the project, its absolute path or one from the home directory; the
-// error is the code to show.
+func isMarkdown(path string) bool {
+	extension := filepath.Ext(path)
+	return strings.EqualFold(extension, ".md") || strings.EqualFold(extension, ".markdown")
+}
+
 func readMarkdown(cwd, path string) (string, string) {
-	extension := strings.ToLower(filepath.Ext(path))
-	if cwd == "" || (extension != ".md" && extension != ".markdown") {
+	if cwd == "" || !isMarkdown(path) {
 		return "", "denied"
 	}
 	if rest, found := strings.CutPrefix(path, "~/"); found {
-		home, _ := os.UserHomeDir()
-		path = filepath.Join(home, rest)
-	}
-	if filepath.IsAbs(path) {
-		relative, err := filepath.Rel(cwd, path)
+		home, err := os.UserHomeDir()
 		if err != nil {
 			return "", "denied"
 		}
-		path = relative
+		path = filepath.Join(home, rest)
+	} else if !filepath.IsAbs(path) {
+		path = filepath.Join(cwd, path)
 	}
-	root, err := os.OpenRoot(cwd)
-	if err != nil {
+	target, err := filepath.EvalSymlinks(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return "", "missing"
+	case err != nil || !isMarkdown(target):
+		return "", "denied"
 	}
-	defer root.Close()
-	// A named pipe would hold the read forever; only a regular file is opened.
-	info, err := root.Stat(path)
+	// Keep a replaced symlink from changing the target, and a named pipe from blocking the open.
+	file, err := os.OpenFile(target, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return "", "missing"
 	case err != nil:
 		return "", "denied"
-	case !info.Mode().IsRegular():
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	switch {
+	case err != nil || !info.Mode().IsRegular():
 		return "", "missing"
 	case info.Size() > fileLimit:
 		return "", "large"
 	}
-	file, err := root.Open(path)
-	if err != nil {
-		return "", "missing"
-	}
-	defer file.Close()
 	data, err := io.ReadAll(io.LimitReader(file, fileLimit+1))
 	switch {
 	case err != nil:

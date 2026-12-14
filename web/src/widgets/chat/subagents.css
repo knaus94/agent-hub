@@ -1,0 +1,68 @@
+.subagents {
+   display: flex;
+   flex: none;
+   justify-content: center;
+   gap: var(--space-1);
+}
+
+.subagents-control,
+.subagents-row {
+   display: flex;
+   align-items: center;
+   gap: var(--space-2);
+   min-height: var(--size-mark);
+   padding-inline: var(--space-3);
+   border: 0;
+   border-radius: var(--radius-md);
+   background: transparent;
+   color: var(--color-text-muted);
+   font: inherit;
+   font-size: var(--text-xs);
+   font-variant-numeric: tabular-nums;
+   text-decoration: none;
+   cursor: pointer;
+}
+
+.subagents-control {
+   min-height: 0;
+   padding: var(--space-1) 0;
+   gap: var(--space-1);
+}
+
+.subagents-control svg,
+.subagents-row svg {
+   flex: none;
+   width: var(--size-icon);
+   height: var(--size-icon);
+}
+
+.subagents-list {
+   margin: 0;
+   padding: 0;
+   list-style: none;
+}
+
+.subagents-row {
+   min-height: var(--size-touch);
+}
+
+.subagents-name {
+   flex: 1;
+   min-width: 0;
+   overflow-wrap: anywhere;
+   color: var(--color-text);
+   font-size: var(--text-sm);
+}
+
+.subagents-parent {
+   display: block;
+   color: var(--color-text-faint);
+   font-size: var(--text-xs);
+}
+
+@media (hover: hover) {
+   .subagents-control:hover,
+   .subagents-row:hover {
+      background: var(--color-surface-hover);
+   }
+}

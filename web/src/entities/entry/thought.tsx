@@ -1,5 +1,5 @@
 import { Brain, ChevronDown } from 'lucide-react';
-import { memo, useId, useState } from 'react';
+import { memo, useId } from 'react';
 import { t } from '../../shared/i18n';
 import { useTallerThan } from '../../shared/lib/use-taller-than';
 import { MarkdownText } from '../../shared/ui/markdown';
@@ -8,8 +8,17 @@ import './thought.css';
 
 // Reasoning is what the user comes for: it stays readable, live while the agent thinks and as a preview afterwards.
 // Only text that does not fit is clipped and faded; a short thought shows whole.
-export const Thought = memo(function Thought({ text, live }: { text: string; live: boolean }) {
-   const [open, setOpen] = useState(false);
+export const Thought = memo(function Thought({
+   text,
+   live,
+   open,
+   setOpen,
+}: {
+   text: string;
+   live: boolean;
+   open: boolean;
+   setOpen: (open: boolean) => void;
+}) {
    const bodyId = useId();
    const [contentRef, clipped] = useTallerThan<HTMLDivElement>(live ? '--size-thought-live' : '--size-thought-preview');
 

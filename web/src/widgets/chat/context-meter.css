@@ -3,9 +3,6 @@
    flex: none;
    align-items: center;
    gap: var(--space-1);
-   padding: var(--space-half) var(--space-2) var(--space-half) var(--space-1);
-   border-radius: var(--radius-pill);
-   background: var(--color-surface-raised);
    color: var(--color-text-muted);
    font-size: var(--text-2xs);
    font-variant-numeric: tabular-nums;
@@ -18,7 +15,6 @@
 }
 
 .context-meter[data-level='full'] {
-   background: var(--color-danger-soft);
    --context-meter-color: var(--color-danger);
 }
 
@@ -50,10 +46,6 @@
 .context-meter-percent {
    color: var(--context-meter-color);
    font-weight: 600;
-}
-
-.context-meter-tokens {
-   color: var(--color-text-faint);
 }
 
 @media (prefers-reduced-motion: reduce) {

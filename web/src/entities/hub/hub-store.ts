@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type {
    AgentOption,
    Attach,
+   BranchOption,
    ClientMessage,
    Command,
    ConfigOption,
@@ -12,6 +13,7 @@ import type {
    ProjectOption,
    QuickAction,
    QuestionResponse,
+   QueueItem,
    ServerMessage,
    SessionSummary,
    TransferTarget,
@@ -25,7 +27,7 @@ export type Pane = string | null;
 
 // A chat as this browser holds it: its entries from index start on, as a long chat is loaded a page at a time from the
 // end, and its slash commands and settings. A chat comes to hold them while it is shown.
-export type ChatData = { entries: Entry[] | null; start: number; commands: Command[]; options: ConfigOption[] };
+export type ChatData = { entries: Entry[] | null; start: number; commands: Command[]; options: ConfigOption[]; queue: QueueItem[] };
 
 export const MAX_PANES = 4;
 
@@ -50,10 +52,13 @@ type HubState = {
    listHidden: boolean;
    // The chat started from here last; it shows as starting until the hub lists it.
    startedId: string | null;
-   // The chat the hub prepared for the new-chat screen, as Zed opens a session for a new thread, and what it offers.
-   draft: { agentId: string; cwd: string; sessionId: string | null; attach: Attach | null } | null;
+   // The chat the hub prepared for the new-chat screen, as Zed opens a session for a new thread, and what it offers;
+   // branch is the branch it works on in a worktree, null in the project's own directory.
+   draft: { agentId: string; cwd: string; branch: string | null; sessionId: string | null; attach: Attach | null } | null;
    draftCommands: Command[];
    draftOptions: ConfigOption[];
+   // The branches of the project last asked about, for the new-chat screen.
+   branches: { cwd: string; current: string | null; options: BranchOption[] } | null;
    // What went wrong in each chat, by its id; a new chat that did not start is under "".
    failures: Record<string, Failure>;
    quick: QuickAction[];
@@ -68,10 +73,11 @@ type HubState = {
    file: { sessionId: string; path: string; text: string | null; error: FileError | null } | null;
    enter: (code: string) => void;
    logout: () => void;
-   send: (sessionId: string, text: string) => void;
+   send: (sessionId: string, text: string) => boolean;
    cancel: (sessionId: string) => void;
-   prepare: (agentId: string, cwd: string) => void;
-   sendDraft: (text: string) => void;
+   prepare: (agentId: string, cwd: string, branch: string | null) => void;
+   listBranches: (cwd: string) => void;
+   sendDraft: (text: string) => boolean;
    // Shows the chat the new-chat screen started in its place, once its first message went.
    draftSent: () => void;
    answer: (sessionId: string, entryId: string, response: QuestionResponse) => void;
@@ -80,7 +86,9 @@ type HubState = {
    closeDrawer: () => void;
    dismissFailure: (sessionId: string) => void;
    loadOlder: (sessionId: string) => void;
+   rename: (sessionId: string, text: string) => boolean;
    archive: (sessionId: string, archived: boolean) => void;
+   favorite: (sessionId: string, favorite: boolean) => void;
    saveQuick: (actions: QuickAction[]) => void;
    pushSubscribe: (subscription: PushSubscriptionJSON) => void;
    openTransfer: (sessionId: string) => void;
@@ -175,18 +183,15 @@ let viewed: string[] = [];
 // Chats whose older page was asked for and has not come; a lost reply is forgotten with its socket or pane.
 const olderPending = new Set<string>();
 export type VoiceEvent = { text?: string; end?: boolean; error?: string };
-let ticketWaiter: { resolve: (ticket: string) => void; reject: (error: Error) => void } | null = null;
+const ticketWaiters: { resolve: (ticket: string) => void; reject: (error: Error) => void }[] = [];
 const voiceListeners = new Map<string, (event: VoiceEvent) => void>();
 
 // uploadTicket asks the hub for a ticket to make one upload with: a recording, or a message with attachments.
 export function uploadTicket() {
    return new Promise<string>((resolve, reject) => {
-      ticketWaiter?.reject(new Error('superseded'));
-      ticketWaiter = { resolve, reject };
       if (!post({ type: 'ticket' })) {
-         ticketWaiter = null;
          reject(new Error('no connection to the hub'));
-      }
+      } else ticketWaiters.push({ resolve, reject });
    });
 }
 
@@ -214,7 +219,7 @@ export function projectFiles(sessionId: string, query: string) {
 // Quick actions saved while the socket was down, sent once it is back instead of being replaced by the hub's list.
 let quickUnsent: QuickAction[] | null = null;
 
-function post(message: ClientMessage) {
+export function post(message: ClientMessage) {
    if (socket?.readyState !== WebSocket.OPEN) return false;
    socket.send(JSON.stringify(message));
    return true;
@@ -251,6 +256,7 @@ export const useHub = create<HubState>()((set, get) => ({
    draft: null,
    draftCommands: [],
    draftOptions: [],
+   branches: null,
    failures: {},
    quick: [],
    limits: [],
@@ -269,24 +275,26 @@ export const useHub = create<HubState>()((set, get) => ({
       set({ token: null, sessions: [], chats: {}, limits: [], file: null });
       socket?.close();
    },
-   send: (sessionId, text) => {
-      post({ type: 'send', sessionId, text });
-   },
+   send: (sessionId, text) => post({ type: 'send', sessionId, text }),
    cancel: (sessionId) => {
       post({ type: 'cancel', sessionId });
    },
-   prepare: (agentId, cwd) => {
+   prepare: (agentId, cwd, branch) => {
       const draft = get().draft;
-      if (draft?.agentId !== agentId || draft.cwd !== cwd)
-         set({ draft: { agentId, cwd, sessionId: null, attach: null }, draftCommands: [], draftOptions: [] });
-      if (get().failures['']?.reason === 'start-failed') set({ failures: without(get().failures, '') });
-      post({ type: 'prepare', agentId, cwd });
+      if (draft?.agentId !== agentId || draft.cwd !== cwd || draft.branch !== branch)
+         set({ draft: { agentId, cwd, branch, sessionId: null, attach: null }, draftCommands: [], draftOptions: [] });
+      // Only a new chat that did not start fails under "".
+      set({ failures: without(get().failures, '') });
+      post(branch === null ? { type: 'prepare', agentId, cwd } : { type: 'prepare', agentId, cwd, branch });
+   },
+   listBranches: (cwd) => {
+      post({ type: 'branches', cwd });
    },
    sendDraft: (text) => {
       const sessionId = get().draft?.sessionId;
-      if (!sessionId) return;
-      post({ type: 'send', sessionId, text });
+      if (!sessionId || !post({ type: 'send', sessionId, text })) return false;
       get().draftSent();
+      return true;
    },
    draftSent: () => {
       const sessionId = get().draft?.sessionId;
@@ -339,13 +347,20 @@ export const useHub = create<HubState>()((set, get) => ({
       set({ quick: actions });
       quickUnsent = post({ type: 'quick', actions }) ? null : actions;
    },
+   rename: (sessionId, text) => {
+      set({ failures: without(get().failures, sessionId) });
+      return post({ type: 'rename', sessionId, text });
+   },
    archive: (sessionId, archived) => {
-      post({ type: 'archive', sessionId, archived });
+      if (!post({ type: 'archive', sessionId, archived })) return;
       // An archived chat is put away: its pane closes, or goes on to a new chat when it is the only one.
       const at = get().panes.indexOf(sessionId);
       if (!archived || at < 0) return;
       if (get().panes.length > 1) get().closePane(at);
       else location.hash = '#/';
+   },
+   favorite: (sessionId, favorite) => {
+      post({ type: 'favorite', sessionId, favorite });
    },
    loadOlder: (sessionId) => {
       const chat = get().chats[sessionId];
@@ -428,7 +443,7 @@ useHub.subscribe((state, previous) => {
 function updateChat(sessionId: string, change: (chat: ChatData) => Partial<ChatData>) {
    if (!viewed.includes(sessionId)) return;
    const chats = useHub.getState().chats;
-   const chat = chats[sessionId] ?? { entries: null, start: 0, commands: [], options: [] };
+   const chat = chats[sessionId] ?? { entries: null, start: 0, commands: [], options: [], queue: [] };
    useHub.setState({ chats: { ...chats, [sessionId]: { ...chat, ...change(chat) } } });
 }
 
@@ -463,6 +478,11 @@ function receive(message: ServerMessage) {
          localStorage.setItem(TOKEN_KEY, message.token);
          useHub.setState({ token: message.token, code: null });
          return;
+      case 'session-updates': {
+         const updates = new Map(message.sessions.map((session) => [session.id, session]));
+         useHub.setState({ sessions: state.sessions.map((session) => updates.get(session.id) ?? session) });
+         return;
+      }
       case 'sessions':
          useHub.setState({ sessions: message.sessions });
          return;
@@ -472,11 +492,12 @@ function receive(message: ServerMessage) {
       case 'quick':
          useHub.setState({ quick: message.actions });
          return;
-      case 'ticket':
+      case 'ticket': {
+         const ticketWaiter = ticketWaiters.shift();
          if (message.ticket) ticketWaiter?.resolve(message.ticket);
          else ticketWaiter?.reject(new Error(message.error ?? 'no ticket'));
-         ticketWaiter = null;
          return;
+      }
       case 'project-files': {
          const key = `${message.sessionId}\0${message.query}`;
          fileSearches.get(key)?.(message.paths);
@@ -511,6 +532,9 @@ function receive(message: ServerMessage) {
             return { entries };
          });
          return;
+      case 'queue':
+         updateChat(message.sessionId, () => ({ queue: message.items }));
+         return;
       case 'commands':
          updateChat(message.sessionId, () => ({ commands: message.commands }));
          if (message.sessionId === state.draft?.sessionId) useHub.setState({ draftCommands: message.commands });
@@ -521,14 +545,20 @@ function receive(message: ServerMessage) {
          return;
       case 'prepared': {
          const draft = state.draft;
-         // A reply for an agent or project the user has since moved away from is left alone.
-         if (draft?.agentId === message.agentId && draft.cwd === message.cwd)
+         // A reply for an agent, project or branch the user has since moved away from is left alone.
+         if (draft?.agentId === message.agentId && draft.cwd === message.cwd && draft.branch === message.branch)
             useHub.setState({ draft: { ...draft, sessionId: message.sessionId, attach: message.attach } });
          return;
       }
+      case 'branches':
+         useHub.setState({ branches: { cwd: message.cwd, current: message.current, options: message.branches } });
+         return;
       case 'failed':
          useHub.setState({ failures: { ...state.failures, [message.sessionId]: message } });
          if (state.transfer?.sessionId === message.sessionId) useHub.setState({ transfer: { ...state.transfer, busy: false } });
+         return;
+      case 'agents':
+         useHub.setState({ agents: message.agents });
          return;
       case 'transfer-options':
          if (state.transfer?.sessionId === message.sessionId) useHub.setState({ transfer: { ...state.transfer, targets: message.targets } });
@@ -538,6 +568,14 @@ function receive(message: ServerMessage) {
             useHub.setState({ file: { ...state.file, text: message.text, error: message.error } });
          return;
       case 'transferred': {
+         if (message.listedInZed === false)
+            useHub.setState({
+               failures: {
+                  ...state.failures,
+                  [message.sessionId]: { type: 'failed', sessionId: message.sessionId, reason: 'zed-register-failed' },
+               },
+            });
+
          // The move ends in the new chat, in the pane of the chat it was moved from.
          if (state.transfer?.sessionId !== message.from) return;
          const at = state.panes.indexOf(message.from);
@@ -556,15 +594,21 @@ function connect() {
    clearTimeout(retryTimer);
    const next = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
    socket = next;
-   next.onopen = () => next.send(JSON.stringify((code ? { type: 'auth', code } : { type: 'auth', token: token ?? '' }) satisfies ClientMessage));
+   next.onopen = () =>
+      next.send(
+         JSON.stringify(
+            (code
+               ? { type: 'auth', code, sessionUpdates: true }
+               : { type: 'auth', token: token ?? '', sessionUpdates: true }) satisfies ClientMessage,
+         ),
+      );
    next.onmessage = (event) => receive(JSON.parse(String(event.data)) as ServerMessage);
    next.onclose = () => {
       socket = null;
       viewed = [];
       olderPending.clear();
       // The text of a recording goes to the socket that asked for it; with that socket gone it will not come.
-      ticketWaiter?.reject(new Error('connection lost'));
-      ticketWaiter = null;
+      for (const waiter of ticketWaiters.splice(0)) waiter.reject(new Error('connection lost'));
       for (const listener of voiceListeners.values()) listener({ end: true, error: 'connection lost' });
       voiceListeners.clear();
       if (!useHub.getState().token) return;
@@ -591,6 +635,11 @@ setInterval(askLimits, LIMITS_EVERY);
 // The address names the chat in use: a chat already in a pane puts that pane to use, any other replaces the chat in
 // the pane in use.
 window.addEventListener('hashchange', () => {
+   // A launcher link can arrive while the login screen is already mounted in this tab.
+   if (location.hash.startsWith('#token=')) {
+      location.reload();
+      return;
+   }
    const openId = readOpenId();
    const { panes, focused, failures } = useHub.getState();
    const at = panes.indexOf(openId);

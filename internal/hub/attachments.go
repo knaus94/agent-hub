@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/knaus94/agent-hub/internal/protocol"
@@ -34,7 +35,7 @@ type sendError struct {
 	File  string `json:"file,omitempty"`
 }
 
-// serveSend takes a message with attachments uploaded with a ticket and sends it as one from the socket is sent.
+// serveSend accepts a ticketed upload for immediate delivery or durable queuing.
 func (s *Server) serveSend(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -61,8 +62,17 @@ func (s *Server) serveSend(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = r.MultipartForm.RemoveAll() }()
 	sessionID, text := r.FormValue("sessionId"), r.FormValue("text")
+	if r.FormValue("mode") == "edit" {
+		if !s.saveQueueEdit(c, sessionID, r.FormValue("entryId"), strings.TrimSpace(text)) {
+			refuse(http.StatusConflict, "queue-failed", "")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	queue := r.FormValue("mode") == "queue"
 	uploads, links := r.MultipartForm.File["file"], r.MultipartForm.Value["link"]
-	if count := len(uploads) + len(links); sessionID == "" || count == 0 || count > attachmentsMax {
+	if count := len(uploads) + len(links); sessionID == "" || (count == 0 && (!queue || strings.TrimSpace(text) == "")) || count > attachmentsMax {
 		refuse(http.StatusBadRequest, "invalid", "")
 		return
 	}
@@ -76,6 +86,7 @@ func (s *Server) serveSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	content := make([]json.RawMessage, 0, len(uploads)+len(links))
+	names := make([]string, 0, cap(content))
 	for _, upload := range uploads {
 		if upload.Size > attachmentLimit {
 			refuse(http.StatusRequestEntityTooLarge, "large", upload.Filename)
@@ -92,6 +103,7 @@ func (s *Server) serveSend(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		content = append(content, block)
+		names = append(names, path.Base(upload.Filename))
 	}
 	for _, link := range links {
 		block, code := projectLink(cwd, link, target.Attach)
@@ -100,21 +112,31 @@ func (s *Server) serveSend(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		content = append(content, block)
+		names = append(names, filepath.Base(link))
+	}
+	p := &queuedPrompt{SessionID: sessionID, Text: text, Files: names, Content: content}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if queue {
+		if err := s.queuePrompt(p); err != nil {
+			refuse(http.StatusInternalServerError, "queue-failed", "")
+			return
+		}
+	} else {
+		target = s.timeline.Find(sessionID)
+		if target == nil || !target.Online {
+			refuse(http.StatusConflict, "offline", "")
+			return
+		}
+		s.sendPrompt(c, *target, p)
 	}
 	w.WriteHeader(http.StatusAccepted)
 	title := text
 	if title == "" {
-		title = attachedName(uploads, links)
+		title = names[0]
 	}
 	go s.useDraft(sessionID, title)
-	go s.deliver(c, *target, sessionID, text, content)
-}
 
-func attachedName(uploads []*multipart.FileHeader, links []string) string {
-	if len(uploads) > 0 {
-		return path.Base(uploads[0].Filename)
-	}
-	return filepath.Base(links[0])
 }
 
 func readUpload(upload *multipart.FileHeader) ([]byte, error) {

@@ -3,7 +3,9 @@ package hub
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -48,15 +50,23 @@ type transferredMessage struct {
 	Type      string `json:"type"`
 	From      string `json:"from"`
 	SessionID string `json:"sessionId"`
+	Listed    bool   `json:"listedInZed"`
 }
 
-// claudeSession is a chat's session file in the Claude home an agent entry sets, or "" without one. Only a home the
-// entry names counts: two accounts differ by it.
+func claudeDir(entry agentEntry) string {
+	if dir := cmp.Or(entry.env["CLAUDE_CONFIG_DIR"], os.Getenv("CLAUDE_CONFIG_DIR")); dir != "" {
+		return dir
+	}
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".claude")
+}
+
+// claudeSession is a chat's session file in the Claude home of a Claude agent entry, or "" without one.
 func claudeSession(entry agentEntry, sessionID string) string {
-	home := entry.env["CLAUDE_CONFIG_DIR"]
-	if home == "" || !sessionShape.MatchString(sessionID) {
+	if agentOf(entry.name) != "claude" || !sessionShape.MatchString(sessionID) {
 		return ""
 	}
+	home := claudeDir(entry)
 	matches, _ := filepath.Glob(filepath.Join(home, "projects", "*", sessionID+".jsonl"))
 	if len(matches) != 1 {
 		return ""
@@ -90,7 +100,7 @@ func (s *Server) transferOptions(c *client, sessionID string) {
 	targets := make([]transferTarget, 0, len(agents))
 	for _, agent := range agents {
 		mode := "retell"
-		if file != "" && agent.env["CLAUDE_CONFIG_DIR"] != "" {
+		if file != "" && agentOf(agent.name) == "claude" {
 			mode = "full"
 		}
 		targets = append(targets, transferTarget{agent.name, mode})
@@ -122,7 +132,11 @@ func (s *Server) transfer(c *client, sessionID, agentID string) {
 			fail()
 			return
 		}
-		c.enqueue(encode(transferredMessage{"transferred", sessionID, moved}))
+		zedErr := s.zed.add(moved, agentID, origin.Title, origin.Cwd, time.Now())
+		if zedErr != nil && !errors.Is(zedErr, errNoZed) {
+			fmt.Fprintf(os.Stderr, "agent-hub: register transferred chat in Zed: %v\n", zedErr)
+		}
+		c.enqueue(encode(transferredMessage{"transferred", sessionID, moved, zedErr == nil}))
 	}()
 }
 
@@ -135,7 +149,7 @@ func (s *Server) move(origin Origin, sessionID, agentID string) (string, error) 
 	if !found {
 		return "", errors.New("unknown agent")
 	}
-	if source, found := findAgent(agents, origin.Agent); found && target.env["CLAUDE_CONFIG_DIR"] != "" {
+	if source, found := findAgent(agents, origin.Agent); found && agentOf(target.name) == "claude" {
 		if file := claudeSession(source, sessionID); file != "" {
 			return s.continueSession(origin, file, sessionID, target)
 		}
@@ -149,7 +163,7 @@ func (s *Server) continueSession(origin Origin, file, sessionID string, target a
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Join(target.env["CLAUDE_CONFIG_DIR"], "projects", filepath.Base(filepath.Dir(file)))
+	dir := filepath.Join(claudeDir(target), "projects", filepath.Base(filepath.Dir(file)))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -176,7 +190,7 @@ func (s *Server) continueSession(origin Origin, file, sessionID string, target a
 		os.RemoveAll(extraCopy)
 		return "", err
 	}
-	s.adopt(process, newID, target.name, origin)
+	s.adopt(process, newID)
 	return newID, nil
 }
 
@@ -190,7 +204,7 @@ func (s *Server) retell(origin Origin, target agentEntry) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s.adopt(process, newID, target.name, origin)
+	s.adopt(process, newID)
 	// The reply comes when the turn ends; the browser follows the turn in the new chat meanwhile.
 	go func() {
 		if _, err := s.relays.command(process.sourceID, RelayCommand{Op: "prompt", SessionID: newID, Text: text, Echo: true}); err != nil {
@@ -201,15 +215,12 @@ func (s *Server) retell(origin Origin, target agentEntry) (string, error) {
 }
 
 // adopt lists a chat the hub's own agent process now holds, here and in Zed.
-func (s *Server) adopt(process *owned, sessionID, agentName string, origin Origin) {
+func (s *Server) adopt(process *owned, sessionID string) {
 	s.ownedMu.Lock()
 	process.sessions++
 	s.ownedSessions[sessionID] = process
 	s.ownedMu.Unlock()
 	s.withTimeline(func(t *Timeline) { t.Show(sessionID) })
-	if err := s.zed.add(sessionID, agentName, origin.Title, origin.Cwd, time.Now()); err != nil && !errors.Is(err, errNoZed) {
-		fmt.Fprintf(os.Stderr, "agent-hub: add the chat to Zed: %v\n", err)
-	}
 }
 
 func newSessionID() (string, error) {
@@ -246,7 +257,27 @@ func copySession(from, to, oldID, newID string) error {
 			out.Close()
 			return err
 		}
-		if _, err := writer.Write(bytes.ReplaceAll(line, []byte(oldID), []byte(newID))); err != nil {
+		// Only ownership metadata changes. Messages and recorded tool output may quote the original ID.
+		if bytes.Contains(line, []byte(oldID)) {
+			var row map[string]json.RawMessage
+			if err := json.Unmarshal(line, &row); err != nil {
+				out.Close()
+				return err
+			}
+			for _, key := range []string{"sessionId", "session_id"} {
+				var value string
+				if json.Unmarshal(row[key], &value) == nil && value == oldID {
+					row[key], _ = json.Marshal(newID)
+				}
+			}
+			encoded, err := json.Marshal(row)
+			if err != nil {
+				out.Close()
+				return err
+			}
+			line = append(encoded, '\n')
+		}
+		if _, err := writer.Write(line); err != nil {
 			out.Close()
 			return err
 		}

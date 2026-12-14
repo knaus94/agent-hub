@@ -30,10 +30,11 @@ export function QuickForm({
    const agentsHintId = useId();
    const modeName = useId();
    // While the text is "/" and a name, the commands of this chat that fit are offered, as in the composer.
-   const typed = /^\/(\S*)$/.exec(text)?.[1]?.toLowerCase();
+   const typed = text === '' ? '' : /^\/(\S*)$/.exec(text)?.[1]?.toLowerCase();
    const suggestions =
       typed === undefined ? [] : commands.filter((command) => command.name.toLowerCase().startsWith(typed)).slice(0, SUGGESTIONS);
-   const ready = label.trim() !== '' && text.trim() !== '';
+   const tooLong = Array.from(text.trim()).length > TEXT_MAX;
+   const ready = label.trim() !== '' && text.trim() !== '' && !tooLong;
 
    const submit = (event: FormEvent) => {
       event.preventDefault();
@@ -76,12 +77,20 @@ export function QuickForm({
                onChange={(event) => setText(event.target.value)}
             />
             <p className="quick-form-hint" id={hintId}>
-               {t('quick.text.hint')}
+               {tooLong ? t('quick.text.long', { count: TEXT_MAX }) : t('quick.text.hint')}
             </p>
             {suggestions.length > 0 && (
                <div className="quick-form-suggestions" role="group" aria-label={t('quick.suggestions')}>
                   {suggestions.map((command) => (
-                     <button key={command.name} className="quick-form-suggestion" type="button" onClick={() => setText(`/${command.name} `)}>
+                     <button
+                        key={command.name}
+                        className="quick-form-suggestion"
+                        type="button"
+                        onClick={() => {
+                           setText(`/${command.name} `);
+                           if (!label.trim()) setLabel(command.name.slice(0, LABEL_MAX));
+                        }}
+                     >
                         /{command.name}
                      </button>
                   ))}

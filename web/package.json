@@ -10,6 +10,7 @@
       "format": "prettier --write ."
    },
    "dependencies": {
+      "@tanstack/react-virtual": "^3.14.0",
       "diff": "^9.0.0",
       "lucide-react": "^1.74.0",
       "react": "^19.3.1",

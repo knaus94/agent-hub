@@ -26,6 +26,7 @@ const (
 	// they answer. It is shorter than five minutes since it counts from when the last answers came.
 	limitsFresh   = 4 * time.Minute
 	limitsTimeout = 15 * time.Second
+	limitsShort   = 5 * time.Hour
 	limitsWeek    = 7 * 24 * time.Hour
 )
 
@@ -37,29 +38,42 @@ type limitsMessage struct {
 }
 
 // limitSource is the config directory of an agent that may run on a subscription.
-type limitSource struct{ agent, dir string }
+type limitSource struct {
+	agent, dir string
+	labels     []string
+}
 
 // limitSources are the agents' config directories; an agent given an API key pays by usage and has no limits to show.
 func limitSources(agents []agentEntry) []limitSource {
 	home, _ := os.UserHomeDir()
 	var sources []limitSource
 	for _, entry := range agents {
+		env := func(key string) string {
+			if value, ok := entry.env[key]; ok {
+				return value
+			}
+			return os.Getenv(key)
+		}
 		var source limitSource
 		switch agentOf(entry.name) {
 		case "claude":
-			if entry.env["ANTHROPIC_API_KEY"] != "" {
+			if env("ANTHROPIC_API_KEY") != "" {
 				continue
 			}
-			source = limitSource{"claude", cmp.Or(entry.env["CLAUDE_CONFIG_DIR"], filepath.Join(home, ".claude"))}
+			source = limitSource{agent: "claude", dir: cmp.Or(env("CLAUDE_CONFIG_DIR"), filepath.Join(home, ".claude"))}
 		case "codex":
-			if entry.env["CODEX_API_KEY"] != "" || entry.env["OPENAI_API_KEY"] != "" {
+			if env("CODEX_API_KEY") != "" || env("OPENAI_API_KEY") != "" {
 				continue
 			}
-			source = limitSource{"codex", cmp.Or(entry.env["CODEX_HOME"], filepath.Join(home, ".codex"))}
+			source = limitSource{agent: "codex", dir: cmp.Or(env("CODEX_HOME"), filepath.Join(home, ".codex"))}
 		default:
 			continue
 		}
-		if !slices.Contains(sources, source) {
+		label, _ := describeSource(entry.name)
+		if i := slices.IndexFunc(sources, func(other limitSource) bool { return source.agent == other.agent && source.dir == other.dir }); i >= 0 {
+			sources[i].labels = append(sources[i].labels, label)
+		} else {
+			source.labels = []string{label}
 			sources = append(sources, source)
 		}
 	}
@@ -145,7 +159,7 @@ func codexLogin(dir string) (subscriptionLogin, bool) {
 	}, true
 }
 
-// askLimits asks the agent's service for the account's weekly limits, the way its CLI does.
+// askLimits asks the agent's service for the account's subscription limits, the way its CLI does.
 func askLimits(agent string, login subscriptionLogin) ([]protocol.Limit, error) {
 	address := "https://chatgpt.com/backend-api/wham/usage"
 	if agent == "claude" {
@@ -185,7 +199,7 @@ func askLimits(agent string, login subscriptionLogin) ([]protocol.Limit, error) 
 		limits, err = codexLimits(data)
 	}
 	if err == nil && len(limits) == 0 {
-		err = errors.New("no weekly limits in the reply")
+		err = errors.New("no subscription limits in the reply")
 	}
 	return limits, err
 }
@@ -212,6 +226,8 @@ func claudeLimits(data []byte) ([]protocol.Limit, error) {
 	for _, item := range usage.Limits {
 		limit := protocol.Limit{Kind: "week", Percent: item.Percent, Window: limitsWeek.Milliseconds(), Active: item.Active == nil || *item.Active}
 		switch {
+		case item.Group == "session" && item.Kind == "session":
+			limit.Kind, limit.Window = "short", limitsShort.Milliseconds()
 		case item.Group != "weekly":
 			continue
 		case item.Kind == "weekly_scoped" && item.Scope != nil && item.Scope.Model != nil && item.Scope.Model.Name != "":
@@ -244,9 +260,20 @@ func codexLimits(data []byte) ([]protocol.Limit, error) {
 	}
 	var limits []protocol.Limit
 	for _, item := range []*window{usage.RateLimit.Primary, usage.RateLimit.Secondary} {
-		if item != nil && time.Duration(item.Seconds)*time.Second == limitsWeek {
-			limits = append(limits, protocol.Limit{Kind: "week", Percent: item.Percent, ResetsAt: item.ResetAt * 1000, Window: limitsWeek.Milliseconds(), Active: true})
+		if item == nil {
+			continue
 		}
+		window := time.Duration(item.Seconds) * time.Second
+		var kind string
+		switch window {
+		case limitsShort:
+			kind = "short"
+		case limitsWeek:
+			kind = "week"
+		default:
+			continue
+		}
+		limits = append(limits, protocol.Limit{Kind: kind, Percent: item.Percent, ResetsAt: item.ResetAt * 1000, Window: window.Milliseconds(), Active: true})
 	}
 	return limits, nil
 }
@@ -278,10 +305,14 @@ func (s *Server) readLimits(previous []protocol.LimitAccount) {
 		sum := sha256.Sum256([]byte(login.subject))
 		id := source.agent + ":" + hex.EncodeToString(sum[:8])
 		// Two agents on one account show it once.
-		if !found || slices.ContainsFunc(accounts, func(a protocol.LimitAccount) bool { return a.ID == id }) {
+		if !found {
 			continue
 		}
-		account := protocol.LimitAccount{ID: id, Agent: source.agent, Email: login.email, Checked: now.UnixMilli()}
+		if i := slices.IndexFunc(accounts, func(a protocol.LimitAccount) bool { return a.ID == id }); i >= 0 {
+			accounts[i].Labels = append(accounts[i].Labels, source.labels...)
+			continue
+		}
+		account := protocol.LimitAccount{ID: id, Agent: source.agent, Labels: source.labels, Email: login.email, Checked: now.UnixMilli()}
 		err := errLogin
 		if login.expires.IsZero() || now.Before(login.expires) {
 			account.Limits, err = askLimits(source.agent, login)

@@ -16,7 +16,7 @@ function weekOf(account: LimitAccount) {
 // One limit as a bar, with a tick where an even pace through the week would be now.
 function LimitMeter({ limit, stale, now }: { limit: Limit; stale: boolean; now: number }) {
    const pace = limitPace(limit, now);
-   const name = limit.kind === 'model' ? limit.model : t('limits.week');
+   const name = limit.kind === 'model' ? limit.model : t(limit.kind === 'short' ? 'limits.short' : 'limits.week');
    const value = formatPercent(limit.percent, 100);
    return (
       <div
@@ -29,7 +29,12 @@ function LimitMeter({ limit, stale, now }: { limit: Limit; stale: boolean; now: 
          aria-valuemin={0}
          aria-valuemax={100}
          aria-valuenow={limit.percent}
-         aria-valuetext={limit.active ? value : t('limits.inactive', { percent: value })}
+         aria-valuetext={[
+            limit.active ? t('limits.used', { percent: value }) : t('limits.inactive', { percent: value }),
+            limit.resetsAt > 0 && t('limits.reset', { left: formatLeft(limit.resetsAt, now) }),
+         ]
+            .filter(Boolean)
+            .join(', ')}
       >
          <span className="limits-meter-name" aria-hidden="true">
             {name}
@@ -41,25 +46,28 @@ function LimitMeter({ limit, stale, now }: { limit: Limit; stale: boolean; now: 
          <span className="limits-meter-value" aria-hidden="true">
             {stale ? `~${value}` : value}
          </span>
+         {limit.resetsAt > 0 && (
+            <span className="limits-meter-reset" aria-hidden="true">
+               {t('limits.reset', { left: formatLeft(limit.resetsAt, now) })}
+            </span>
+         )}
       </div>
    );
 }
 
-function AccountLimits({ account, now }: { account: LimitAccount; now: number }) {
+export function AccountLimits({ account, now }: { account: LimitAccount; now: number }) {
    const week = weekOf(account);
    const pace = week?.active ? limitPace(week, now) : null;
    return (
       <li className="limits-account" data-agent={account.agent}>
          <p className="limits-account-head">
             <span className="limits-account-name" title={account.email}>
-               <span className="limits-account-agent">{t(`agent.${account.agent}`)}</span> {account.email.split('@')[0]}
+               <span className="limits-account-agent">{t(`agent.${account.agent}`)}</span> {account.email}
             </span>
             {pace?.runsOut ? (
                <span className="limits-account-note" data-warn="true">
                   {t('limits.runsOut', { left: formatLeft(pace.runsOut, now) })}
                </span>
-            ) : week?.resetsAt ? (
-               <span className="limits-account-note">{t('limits.reset', { left: formatLeft(week.resetsAt, now) })}</span>
             ) : null}
          </p>
          {account.limits.map((limit) => (
@@ -105,7 +113,7 @@ export function LimitsPanel({ now }: { now: number }) {
                            data-stale={Boolean(account.error)}
                            title={account.email}
                         >
-                           {week ? formatPercent(week.percent, 100) : '—'}
+                           {account.email.split('@')[0] || t(`agent.${account.agent}`)} · {week ? formatPercent(week.percent, 100) : '—'}
                         </span>
                      );
                   })}

@@ -3,12 +3,16 @@ package hub
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
+
+	"github.com/knaus94/agent-hub/internal/protocol"
 )
 
 // valueSpan finds the bytes of the value at path in JSON text.
@@ -169,5 +173,55 @@ func WrapZedAgents(agentHub string) (wrapped []string, backup string, err error)
 	if err := os.WriteFile(temporary, result, info.Mode().Perm()); err != nil {
 		return nil, "", err
 	}
+	// Zed writes the file too; a change of its since the read is kept, and the next look wraps the entries again.
+	if current, err := os.ReadFile(path); err != nil || !bytes.Equal(current, data) {
+		os.Remove(temporary)
+		os.Remove(backup)
+		return nil, "", errors.New("the settings changed meanwhile")
+	}
 	return wrapped, backup, os.Rename(temporary, path)
+}
+
+type agentsMessage struct {
+	Type   string                 `json:"type"`
+	Agents []protocol.AgentOption `json:"agents"`
+}
+
+// followZedAgents wraps an agent entry added to Zed's settings in a relay, as install does, so its chats are seen
+// here, and tells the browsers the agents a new chat may start with whenever they change.
+func (s *Server) followZedAgents() {
+	var seen time.Time
+	var told []protocol.AgentOption
+	for ; ; time.Sleep(zedPoll) {
+		info, err := os.Stat(zedSettingsPath())
+		if err != nil || info.ModTime().Equal(seen) {
+			continue
+		}
+		seen = info.ModTime()
+		if self, err := os.Executable(); err == nil {
+			wrapped, backup, err := WrapZedAgents(self)
+			switch {
+			case err != nil:
+				fmt.Fprintf(os.Stderr, "agent-hub: wrap Zed's agents: %v\n", err)
+			case len(wrapped) > 0:
+				fmt.Fprintf(os.Stderr, "agent-hub: Zed agents now run through agent-hub: %s; the old settings are in %s\n", strings.Join(wrapped, ", "), backup)
+			}
+		}
+		agents, err := loadAgents()
+		if err != nil {
+			continue
+		}
+		described := describeAgents(agents)
+		if told != nil && !reflect.DeepEqual(described, told) {
+			message := encode(agentsMessage{"agents", described})
+			s.mu.Lock()
+			for c := range s.clients {
+				if c.authed {
+					c.enqueue(message)
+				}
+			}
+			s.mu.Unlock()
+		}
+		told = described
+	}
 }

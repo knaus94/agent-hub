@@ -13,7 +13,7 @@ export const PaneBar = createContext<{ close: (() => void) | null; list: boolean
 
 // The top of every screen: the chat list behind a menu on a phone, or closing the pane beside others, what the screen
 // is about, the screen's own action if it has one, and a new chat.
-export function AppBar({ children, action }: { children: ReactNode; action?: Action }) {
+export function AppBar({ children, action, footer }: { children: ReactNode; action?: Action; footer?: ReactNode }) {
    const wide = useWide();
    const openDrawer = useHub((state) => state.openDrawer);
    const listHidden = useHub((state) => state.listHidden);
@@ -53,6 +53,7 @@ export function AppBar({ children, action }: { children: ReactNode; action?: Act
                <SquarePen className="app-bar-icon" aria-hidden="true" />
             </a>
          </span>
+         {footer}
       </header>
    );
 }

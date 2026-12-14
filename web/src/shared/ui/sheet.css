@@ -15,7 +15,7 @@
 
 .sheet::backdrop {
    background: var(--color-scrim);
-   animation: sheet-fade var(--motion-slow) var(--ease-out);
+   animation: sheet-fade var(--motion-base) var(--ease-out) both;
 }
 
 .sheet-panel {
@@ -30,7 +30,7 @@
    background: var(--color-surface);
    box-shadow: var(--shadow-sheet);
    outline: none;
-   animation: sheet-rise var(--motion-slow) var(--ease-out);
+   animation: sheet-rise var(--motion-base) var(--ease-out) both;
 }
 
 .sheet-grip {

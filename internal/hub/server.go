@@ -56,9 +56,11 @@ type client struct {
 	// address is where the browser connects from, as Cloudflare reports it; wrong codes are counted by it.
 	address string
 	// guarded by Server.mu
-	authed bool
+	authed         bool
+	sessionUpdates bool
 	// open are the chats the browser shows, which it is sent the entries of as they change.
-	open []string
+	open    []string
+	editing *queuedPrompt
 	// device is the token this browser logged in with after a code, which logging out revokes.
 	device string
 	// draft is the chat prepared for this browser's new-chat screen.
@@ -97,14 +99,28 @@ type Server struct {
 	mu       sync.Mutex
 	timeline *Timeline
 	clients  map[*client]struct{}
+	// Guarded by mu, including immediate deliveries that may start a turn before the timeline catches up.
+	queues     map[string][]*queuedPrompt
+	queueSeq   int64
+	delivering map[string]int
 	// processes are the agent processes started for chats begun in the web app, by agent and directory.
 	ownedMu   sync.Mutex
 	processes map[string]*owned
 	drafts    map[string]*draft
 	// ownedSessions are the chats those processes hold, by session.
 	ownedSessions map[string]*owned
-	zed           zedThreads
+	// worktreeMu lets one worktree be looked for or made at a time.
+	worktreeMu sync.Mutex
+	zed        zedThreads
+	// archiveMu orders the reads and writes of Zed's archive flags and of archive.json; archivePushed and
+	// archiveSaved are guarded by it.
 	archiveMu     sync.Mutex
+	archivePushed map[string]zedPush[bool]
+	titlePushed   map[string]zedPush[string]
+	archiveSaved  []byte
+	// archiveWrites and titleWrites are archives and names asked for in the web app since the last sync, guarded by mu.
+	archiveWrites map[string]bool
+	titleWrites   map[string]string
 	// quick are the user's quick actions, guarded by mu.
 	quick   []protocol.QuickAction
 	quickMu sync.Mutex
@@ -124,7 +140,7 @@ type Server struct {
 }
 
 func NewServer(config Config, assets fs.FS) *Server {
-	s := &Server{config: config, assets: assets, logins: &logins{dir: config.Home}, timeline: NewTimeline(), clients: map[*client]struct{}{}, processes: map[string]*owned{}, drafts: map[string]*draft{}, ownedSessions: map[string]*owned{}, zed: newZedThreads(), tickets: map[string]ticket{}, projectFiles: projectLists{lists: map[string]projectList{}}, transferring: map[string]bool{}}
+	s := &Server{config: config, assets: assets, logins: &logins{dir: config.Home}, timeline: NewTimeline(), clients: map[*client]struct{}{}, processes: map[string]*owned{}, drafts: map[string]*draft{}, ownedSessions: map[string]*owned{}, zed: newZedThreads(), archiveWrites: map[string]bool{}, archivePushed: map[string]zedPush[bool]{}, titlePushed: map[string]zedPush[string]{}, titleWrites: map[string]string{}, tickets: map[string]ticket{}, projectFiles: projectLists{lists: map[string]projectList{}}, transferring: map[string]bool{}}
 	s.relays = &relays{dir: config.RelayDir, links: map[string]bool{}, apply: s.withTimeline}
 	return s
 }
@@ -136,13 +152,26 @@ func (s *Server) withTimeline(change func(*Timeline)) {
 }
 
 func (s *Server) Run() error {
+	if err := s.loadQueue(); err != nil {
+		return err
+	}
+	if err := s.loadTitles(); err != nil {
+		return err
+	}
+	if err := s.loadCompaction(); err != nil {
+		return err
+	}
+	if err := s.loadFavorites(); err != nil {
+		return err
+	}
 	s.loadArchive()
 	s.loadQuick()
 	var err error
 	if s.push, err = loadPushes(s.config.Home); err != nil {
 		fmt.Fprintf(os.Stderr, "agent-hub: %s: %v; notifications are off\n", pushFile, err)
 	}
-	go s.followZedArchive()
+	go s.followZed()
+	go s.followZedAgents()
 	s.relays.start()
 	go func() {
 		for range time.Tick(flushInterval) {
@@ -261,6 +290,7 @@ func (s *Server) serveSocket(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		s.mu.Lock()
 		delete(s.clients, c)
+		s.endQueueEdit(c)
 		s.mu.Unlock()
 		c.close()
 		_ = conn.CloseNow()
@@ -325,24 +355,28 @@ func (s *Server) serveSocket(w http.ResponseWriter, r *http.Request) {
 }
 
 type clientMessage struct {
-	Type      string                  `json:"type"`
-	Token     *string                 `json:"token"`
-	Code      *string                 `json:"code"`
-	SessionID *string                 `json:"sessionId"`
-	Text      *string                 `json:"text"`
-	AgentID   *string                 `json:"agentId"`
-	Cwd       *string                 `json:"cwd"`
-	EntryID   *string                 `json:"entryId"`
-	Response  json.RawMessage         `json:"response"`
-	ConfigID  *string                 `json:"configId"`
-	Value     json.RawMessage         `json:"value"`
-	From      *int                    `json:"from"`
-	Archived  *bool                   `json:"archived"`
-	Actions   *[]protocol.QuickAction `json:"actions"`
-	Visible   *bool                   `json:"visible"`
-	Endpoint  *string                 `json:"endpoint"`
-	Path      *string                 `json:"path"`
-	Panes     *[]pane                 `json:"panes"`
+	Percent        *int                    `json:"percent"`
+	SessionUpdates bool                    `json:"sessionUpdates"`
+	Type           string                  `json:"type"`
+	Token          *string                 `json:"token"`
+	Code           *string                 `json:"code"`
+	SessionID      *string                 `json:"sessionId"`
+	Text           *string                 `json:"text"`
+	AgentID        *string                 `json:"agentId"`
+	Cwd            *string                 `json:"cwd"`
+	Branch         *string                 `json:"branch"`
+	EntryID        *string                 `json:"entryId"`
+	Response       json.RawMessage         `json:"response"`
+	ConfigID       *string                 `json:"configId"`
+	Value          json.RawMessage         `json:"value"`
+	From           *int                    `json:"from"`
+	Archived       *bool                   `json:"archived"`
+	Favorite       *bool                   `json:"favorite"`
+	Actions        *[]protocol.QuickAction `json:"actions"`
+	Visible        *bool                   `json:"visible"`
+	Endpoint       *string                 `json:"endpoint"`
+	Path           *string                 `json:"path"`
+	Panes          *[]pane                 `json:"panes"`
 	// Subscription is the browser's PushSubscription as JSON.
 	Subscription *struct {
 		Endpoint string `json:"endpoint"`
@@ -371,7 +405,9 @@ func parseClientMessage(data []byte) (clientMessage, bool) {
 		return m, string(shape["sessionId"]) == "null" || m.SessionID != nil
 	case "view":
 		return m, m.Panes != nil && len(*m.Panes) <= maxPanes && !slices.ContainsFunc(*m.Panes, func(p pane) bool { return p.SessionID == "" })
-	case "send":
+	case "queue-now", "queue-remove", "queue-edit", "queue-cancel-edit":
+		return m, m.SessionID != nil && m.EntryID != nil
+	case "send", "rename":
 		return m, m.SessionID != nil && m.Text != nil
 	case "cancel":
 		return m, m.SessionID != nil
@@ -379,6 +415,10 @@ func parseClientMessage(data []byte) (clientMessage, bool) {
 		return m, m.SessionID != nil && m.Before != nil
 	case "archive":
 		return m, m.SessionID != nil && m.Archived != nil
+	case "compaction":
+		return m, m.SessionID != nil && m.Percent != nil
+	case "favorite":
+		return m, m.SessionID != nil && m.Favorite != nil
 	case "quick":
 		return m, m.Actions != nil
 	case "ticket", "limits":
@@ -399,6 +439,8 @@ func parseClientMessage(data []byte) (clientMessage, bool) {
 		return m, m.Endpoint != nil
 	case "prepare":
 		return m, m.AgentID != nil && m.Cwd != nil
+	case "branches":
+		return m, m.Cwd != nil
 	case "answer":
 		return m, m.SessionID != nil && m.EntryID != nil && present(m.Response)
 	case "configure":
@@ -483,6 +525,7 @@ func (s *Server) handle(c *client, m clientMessage) bool {
 			return true
 		}
 		c.authed = true
+		c.sessionUpdates = m.SessionUpdates
 		agents, _ := loadAgents()
 		c.enqueue(encode(readyMessage{"ready", s.timeline.Summaries(), describeAgents(agents), projects(s.config.ProjectRoots), s.quick, s.config.Voice != nil, s.pushKey()}))
 		return true
@@ -509,17 +552,33 @@ func (s *Server) handle(c *client, m clientMessage) bool {
 		s.view(c, panes)
 	case "view":
 		s.view(c, *m.Panes)
+	case "queue-now", "queue-remove", "queue-edit", "queue-cancel-edit":
+		s.actOnQueue(c, *m.SessionID, *m.EntryID, m.Type)
 	case "send":
 		if strings.TrimSpace(*m.Text) != "" {
 			if target := s.timeline.Find(*m.SessionID); target == nil || !target.Online {
 				c.enqueue(encode(failedMessage{"failed", *m.SessionID, "offline"}))
 			} else {
 				go s.useDraft(*m.SessionID, *m.Text)
-				go s.deliver(c, *target, *m.SessionID, *m.Text, nil)
+				s.sendPrompt(c, *target, &queuedPrompt{SessionID: *m.SessionID, Text: *m.Text})
 			}
+		}
+	case "rename":
+		if err := s.rename(*m.SessionID, *m.Text); err != nil {
+			fmt.Fprintf(os.Stderr, "agent-hub: rename: %v\n", err)
+			c.enqueue(encode(failedMessage{"failed", *m.SessionID, "rename-failed"}))
 		}
 	case "archive":
 		s.archive(*m.SessionID, *m.Archived)
+	case "compaction":
+		if err := s.setCompaction(*m.SessionID, *m.Percent); err != nil {
+			c.enqueue(encode(failedMessage{"failed", *m.SessionID, "compaction-failed"}))
+		}
+	case "favorite":
+		if err := s.favorite(*m.SessionID, *m.Favorite); err != nil {
+			fmt.Fprintf(os.Stderr, "agent-hub: favorite: %v\n", err)
+			c.enqueue(encode(failedMessage{"failed", *m.SessionID, "favorite-failed"}))
+		}
 	case "quick":
 		s.setQuick(c, *m.Actions)
 	case "ticket":
@@ -557,7 +616,9 @@ func (s *Server) handle(c *client, m clientMessage) bool {
 			go func() { _, _ = s.relays.command(target.SourceID, RelayCommand{Op: "cancel", SessionID: *m.SessionID}) }()
 		}
 	case "prepare":
-		go s.prepare(c, *m.AgentID, *m.Cwd)
+		go s.prepare(c, *m.AgentID, *m.Cwd, m.Branch)
+	case "branches":
+		s.sendBranches(c, *m.Cwd)
 	case "configure":
 		s.configure(c, *m.SessionID, *m.ConfigID, m.Value)
 	case "answer":
@@ -654,27 +715,68 @@ func (s *Server) login(c *client, m clientMessage) string {
 	return "token"
 }
 
+// sendPrompt preserves immediate sends from older browsers and quick actions. Slash commands need a new turn.
+func (s *Server) sendPrompt(c *client, target Target, p *queuedPrompt) {
+	if (target.Running && s.isCommand(p.SessionID, p.Text)) || (!target.Running && s.delivering[p.SessionID] > 0) {
+		if err := s.queuePrompt(p); err != nil {
+			c.enqueue(encode(failedMessage{"failed", p.SessionID, "queue-failed"}))
+		}
+		return
+	}
+	s.startDelivery(target, p, func(reason string) {
+		if reason != "" {
+			c.enqueue(encode(failedMessage{"failed", p.SessionID, reason}))
+		}
+	})
+}
+
+// Reserve the turn before launching the relay call: the timeline may still look idle to another phone.
+func (s *Server) startDelivery(target Target, p *queuedPrompt, done func(string)) {
+	s.delivering[p.SessionID]++
+	go func() {
+		reason := s.deliver(target, p)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.delivering[p.SessionID]--
+		if s.delivering[p.SessionID] == 0 {
+			delete(s.delivering, p.SessionID)
+		}
+		done(reason)
+	}()
+}
+
 // deliver steers a running turn, or starts a turn when there is none.
-func (s *Server) deliver(c *client, target Target, sessionID, text string, content []json.RawMessage) {
-	fail := func(reason string) { c.enqueue(encode(failedMessage{"failed", sessionID, reason})) }
-	// A slash command cannot join a running turn, so it waits for the turn to end, as Zed queues a message sent meanwhile.
-	if target.Running && s.isCommand(sessionID, text) {
-		for target.Running {
-			time.Sleep(commandWait)
-			var current *Target
-			s.withTimeline(func(t *Timeline) { current = t.Find(sessionID) })
-			if current == nil || !current.Online {
-				fail("offline")
-				return
+func (s *Server) deliver(target Target, p *queuedPrompt) string {
+	sessionID, text, content := p.SessionID, p.Text, p.Content
+	if p.path != "" && len(p.Files) > 0 {
+		var saved struct {
+			Content []json.RawMessage `json:"content"`
+		}
+		if err := readJSON(p.path, &saved); err != nil {
+			return "send-failed"
+		}
+		content = saved.Content
+		for _, block := range content {
+			switch deref(object(block).str("type")) {
+			case "resource_link":
+				if !target.Attach.Links {
+					return "send-failed"
+				}
+			case "resource":
+				if !target.Attach.Files {
+					return "send-failed"
+				}
+			case "image":
+				if !target.Attach.Images {
+					return "send-failed"
+				}
 			}
-			target = *current
 		}
 	}
 	if target.Running {
 		reply, err := s.relays.command(target.SourceID, RelayCommand{Op: "steer", SessionID: sessionID, Text: text, Content: content, Echo: true, PromptRequired: true})
 		if err != nil {
-			fail("send-failed")
-			return
+			return "send-failed"
 		}
 		var answer struct {
 			Result struct {
@@ -683,54 +785,57 @@ func (s *Server) deliver(c *client, target Target, sessionID, text string, conte
 		}
 		_ = json.Unmarshal(reply.Result, &answer)
 		switch answer.Result.Outcome {
-		case "injected":
-			return
+		case "injected", "startedNewTurn":
+			return ""
 		case "promptRequired":
 		default:
-			fail("steer-failed")
-			return
+			return "steer-failed"
 		}
 	}
 	// The reply comes when the turn ends; the timeline follows the turn on its own.
-	if _, err := s.relays.command(target.SourceID, RelayCommand{Op: "prompt", SessionID: sessionID, Text: text, Content: content, Echo: true}); err != nil {
-		fail("send-failed")
+	reply, err := s.relays.command(target.SourceID, RelayCommand{Op: "prompt", SessionID: sessionID, Text: text, Content: content, Echo: true})
+	if err != nil || reply.Error != "" || present(object(reply.Result)["error"]) {
+		return "send-failed"
 	}
+	return ""
 }
-
-const commandWait = 500 * time.Millisecond
 
 // isCommand reports whether text calls one of the slash commands the session's agent offers.
 func (s *Server) isCommand(sessionID, text string) bool {
-	name, _, _ := strings.Cut(strings.TrimSpace(text), " ")
-	name, found := strings.CutPrefix(name, "/")
-	if !found {
+	fields := strings.Fields(text)
+	if len(fields) == 0 || !strings.HasPrefix(fields[0], "/") {
 		return false
 	}
-	offered := false
-	s.withTimeline(func(t *Timeline) {
-		offered = slices.ContainsFunc(t.Commands(sessionID), func(command protocol.Command) bool { return command.Name == name })
-	})
-	return offered
+	return slices.ContainsFunc(s.timeline.Commands(sessionID), func(cmd protocol.Command) bool { return "/"+cmd.Name == fields[0] })
 }
 
 func (s *Server) flush() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.compactChats()
+	s.drainQueues()
 	changes := s.timeline.Flush()
 	for _, id := range changes.Handovers {
 		go s.handOver(id)
 	}
 	s.notify(changes.Alerts)
-	var sessions []byte
-	if changes.Sessions {
-		sessions = encode(sessionsMessage{"sessions", s.timeline.Summaries()})
+	var sessions, updates []byte
+	if !changes.Sessions && len(changes.Summaries) > 0 && len(s.clients) > 0 {
+		if list := s.timeline.ChangedSummaries(changes.Summaries); len(list) > 0 {
+			updates = encode(sessionsMessage{"session-updates", list})
+		}
 	}
 	for c := range s.clients {
 		if !c.authed {
 			continue
 		}
-		if sessions != nil {
+		if changes.Sessions || (updates != nil && !c.sessionUpdates) {
+			if sessions == nil {
+				sessions = encode(sessionsMessage{"sessions", s.timeline.Summaries()})
+			}
 			c.enqueue(sessions)
+		} else if updates != nil {
+			c.enqueue(updates)
 		}
 		// The new-chat screen has no open chat, only its draft.
 		ids := c.open
@@ -793,6 +898,7 @@ func (s *Server) view(c *client, panes []pane) {
 		if p.From == nil && slices.Contains(shown, p.SessionID) {
 			continue
 		}
+		c.enqueue(s.queueSnapshot(p.SessionID, c))
 		from := math.MaxInt
 		if p.From != nil {
 			from = *p.From
@@ -807,4 +913,8 @@ func (s *Server) view(c *client, panes []pane) {
 			c.enqueue(encode(optionsMessage{"options", p.SessionID, options}))
 		}
 	}
+	if c.editing != nil && !slices.Contains(c.open, c.editing.SessionID) {
+		s.endQueueEdit(c)
+	}
+
 }

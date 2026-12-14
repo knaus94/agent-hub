@@ -1,4 +1,4 @@
-import { ArrowUp, Paperclip, Square } from 'lucide-react';
+import { ArrowUp, ListPlus, Paperclip, Square } from 'lucide-react';
 import {
    useEffect,
    useId,
@@ -26,8 +26,9 @@ const SEARCH_DELAY = 120;
 type ComposerProps = {
    placeholder: string;
    // A promise keeps the text and attachments until it resolves, and shows why when it rejects.
-   onSend: (text: string, attachments: Attachment[]) => void | Promise<void>;
-   sendLabel?: string;
+   onSend: (text: string, attachments: Attachment[], now?: boolean) => false | void | Promise<void>;
+   queueing?: boolean;
+   sendError?: string;
    running?: boolean;
    onStop?: () => void;
    disabled?: boolean;
@@ -38,7 +39,7 @@ type ComposerProps = {
    attach?: Attach | null;
    findFiles?: (query: string) => Promise<string[]>;
    // Shown above the box; insert puts a text in the composer to finish and focuses it.
-   quick?: (insert: (text: string) => void) => ReactNode;
+   quick?: (insert: (text: string, position?: 'start') => void, draft: string) => ReactNode;
    // Shown beside the send button; append adds dictated text to what is written.
    voice?: (append: (text: string) => void) => ReactNode;
 };
@@ -61,7 +62,8 @@ function describe(cause: unknown) {
 export function Composer({
    placeholder,
    onSend,
-   sendLabel = t('composer.send'),
+   sendError,
+   queueing = false,
    running = false,
    onStop,
    disabled = false,
@@ -110,9 +112,20 @@ export function Composer({
 
    useLayoutEffect(() => {
       const element = area.current;
-      if (!element) return;
-      element.style.height = 'auto';
-      element.style.height = `${element.scrollHeight}px`;
+      if (!element || CSS.supports('field-sizing', 'content')) return;
+      const fit = () => {
+         element.style.height = 'auto';
+         element.style.height = `${element.scrollHeight}px`;
+      };
+      fit();
+      let width = element.clientWidth;
+      const observer = new ResizeObserver(() => {
+         if (element.clientWidth === width) return;
+         width = element.clientWidth;
+         fit();
+      });
+      observer.observe(element);
+      return () => observer.disconnect();
    }, [text]);
 
    useEffect(() => {
@@ -145,11 +158,15 @@ export function Composer({
       setProblem(null);
    };
 
-   const submit = (event?: FormEvent) => {
+   const submit = (event?: FormEvent, now = false) => {
       event?.preventDefault();
       const value = text.trim();
       if ((!value && attachments.length === 0) || disabled || sending) return;
-      const sent = onSend(value, attachments);
+      const sent = onSend(value, attachments, now);
+      if (sent === false) {
+         setProblem(t('connection.lost'));
+         return;
+      }
       if (!sent) {
          setText('');
          return;
@@ -162,19 +179,24 @@ export function Composer({
                // What was typed while it went stays.
                setText((current) => (current.trim() === value ? '' : current));
                release(attachments);
-               setAttachments([]);
+               setAttachments((current) => current.filter((item) => !attachments.includes(item)));
             },
-            (cause: unknown) => setProblem(describe(cause)),
+            (cause: unknown) => setProblem(sendError ?? describe(cause)),
          )
          .finally(() => setSending(false));
    };
 
-   const insert = (value: string) => {
-      setText(value);
-      // The caret goes to the end once the box holds the new text.
+   const insert = (value: string, position?: 'start') => {
+      const start = position === 'start' ? 0 : (area.current?.selectionStart ?? text.length);
+      const end = position === 'start' ? 0 : (area.current?.selectionEnd ?? start);
+      const before = text.slice(0, start);
+      const after = text.slice(end);
+      const prefix = before && !/\s$/.test(before) ? before + ' ' : before;
+      const inserted = prefix + value + (after && !/\s$/.test(value) && !/^\s/.test(after) ? ' ' : '');
+      setText(inserted + after);
       requestAnimationFrame(() => {
          area.current?.focus();
-         area.current?.setSelectionRange(value.length, value.length);
+         area.current?.setSelectionRange(inserted.length, inserted.length);
       });
    };
 
@@ -237,6 +259,9 @@ export function Composer({
       void add([...event.dataTransfer.files]);
    };
 
+   const sendLabel = t(queueing ? 'composer.enqueue' : 'composer.send');
+   const SendIcon = queueing ? ListPlus : ArrowUp;
+   const canSubmit = !!text.trim() || attachments.length > 0;
    const hint =
       problem ?? (sending ? t('attach.sending') : (note ?? t(mention === undefined && attach?.links ? 'composer.hint.files' : 'composer.hint')));
    return (
@@ -254,7 +279,7 @@ export function Composer({
                   onPick={pick}
                />
             )}
-            {quick?.(insert)}
+            {quick?.(insert, text)}
             <div
                className="composer-box"
                data-running={running}
@@ -327,15 +352,27 @@ export function Composer({
                         <Square className="composer-stop-icon" aria-hidden="true" />
                      </button>
                   )}
+                  {queueing && canSubmit && !commands.some((command) => `/${command.name}` === text.trim().split(/\s/)[0]) && (
+                     <button
+                        className="composer-attach"
+                        type="button"
+                        disabled={sending}
+                        onClick={() => submit(undefined, true)}
+                        aria-label={t('composer.now')}
+                        title={t('composer.now')}
+                     >
+                        <ArrowUp className="composer-send-icon" aria-hidden="true" />
+                     </button>
+                  )}
                   <button
                      className="composer-send"
                      type="submit"
-                     disabled={(!text.trim() && attachments.length === 0) || sending}
+                     disabled={!canSubmit || sending}
                      aria-busy={sending}
                      aria-label={sendLabel}
                      title={sendLabel}
                   >
-                     <ArrowUp className="composer-send-icon" aria-hidden="true" />
+                     <SendIcon className="composer-send-icon" aria-hidden="true" />
                   </button>
                </div>
             </div>

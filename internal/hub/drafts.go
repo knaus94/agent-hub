@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/knaus94/agent-hub/internal/protocol"
+	"github.com/knaus94/agent-hub/internal/relay"
 )
 
 // A new chat is prepared as soon as its agent and project are picked, the way Zed opens a session for a new thread:
@@ -29,19 +30,30 @@ type draft struct {
 }
 
 type preparedMessage struct {
-	Type      string `json:"type"`
-	AgentID   string `json:"agentId"`
-	Cwd       string `json:"cwd"`
-	SessionID string `json:"sessionId"`
+	Type    string `json:"type"`
+	AgentID string `json:"agentId"`
+	Cwd     string `json:"cwd"`
+	// Branch is the branch asked for, the chat then working in its worktree; nil for the project's own directory.
+	Branch    *string `json:"branch"`
+	SessionID string  `json:"sessionId"`
 	// Attach is told here: a draft is not among the chats listed, and the timeline may not have it yet.
 	Attach protocol.Attach `json:"attach"`
 }
 
-func (s *Server) prepare(c *client, agentID, cwd string) {
-	d := s.draftFor(agentID, cwd)
+func (s *Server) prepare(c *client, agentID, cwd string, branch *string) {
+	dir := cwd
+	if branch != nil {
+		var err error
+		if dir, err = s.checkout(cwd, *branch); err != nil {
+			fmt.Fprintf(os.Stderr, "agent-hub: worktree of %s in %s: %v\n", *branch, cwd, err)
+			c.enqueue(encode(failedMessage{"failed", "", "worktree-failed"}))
+			return
+		}
+	}
+	d := s.draftFor(agentID, dir)
 	<-d.ready
 	if d.err != nil {
-		fmt.Fprintf(os.Stderr, "agent-hub: prepare %s in %s: %v\n", agentID, cwd, d.err)
+		fmt.Fprintf(os.Stderr, "agent-hub: prepare %s in %s: %v\n", agentID, dir, d.err)
 		c.enqueue(encode(failedMessage{"failed", "", "start-failed"}))
 		return
 	}
@@ -57,7 +69,7 @@ func (s *Server) prepare(c *client, agentID, cwd string) {
 	if commands == nil {
 		commands = []protocol.Command{}
 	}
-	c.enqueue(encode(preparedMessage{"prepared", agentID, cwd, d.sessionID, d.process.attach}))
+	c.enqueue(encode(preparedMessage{"prepared", agentID, cwd, branch, d.sessionID, d.process.attach}))
 	c.enqueue(encode(optionsMessage{"options", d.sessionID, options}))
 	c.enqueue(encode(commandsMessage{"commands", d.sessionID, commands}))
 }
@@ -123,7 +135,7 @@ func (s *Server) newSession(d *draft, agentID, cwd string) (string, *owned, erro
 	d.options, _ = created.array("configOptions")
 	defaults := object(agent.defaults)
 	for _, name := range orderedKeys(agent.defaults) {
-		reply, err := process.request("session/set_config_option", map[string]any{"sessionId": id, "configId": name, "value": defaults[name]})
+		reply, err := process.request("session/set_config_option", relay.ConfigParams(id, name, defaults[name]))
 		if values, ok := object(reply).array("configOptions"); err == nil && ok {
 			d.options = values
 		}

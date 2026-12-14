@@ -120,11 +120,6 @@
    animation: tool-step-spin 1s linear infinite;
 }
 
-/* The icon is replaced when the step finishes, so this plays once at that moment. */
-.tool-step-status-icon--done {
-   animation: tool-step-pop var(--motion-slow) var(--ease-spring);
-}
-
 .tool-step-chevron {
    color: var(--color-text-faint);
    transition: transform var(--motion-base) var(--ease-out);
@@ -164,13 +159,6 @@
    }
 }
 
-@keyframes tool-step-pop {
-   from {
-      opacity: 0;
-      transform: scale(0.4);
-   }
-}
-
 @keyframes tool-step-ring {
    0% {
       box-shadow: 0 0 0 0 var(--color-accent-line);
@@ -197,7 +185,6 @@
    .tool-step[data-status='in_progress'] .tool-step-marker,
    .tool-step[data-status='pending'] .tool-step-marker,
    .tool-step-status-icon--spin,
-   .tool-step-status-icon--done,
    .tool-step-body {
       animation: none;
    }

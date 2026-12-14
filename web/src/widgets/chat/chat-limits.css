@@ -1,0 +1,45 @@
+.chat-limits {
+   display: flex;
+   align-items: baseline;
+   flex: none;
+   gap: var(--space-3);
+   padding: var(--space-1) 0;
+   border: 0;
+   background: transparent;
+   color: var(--color-text-muted);
+   font: inherit;
+   font-size: var(--text-xs);
+   font-variant-numeric: tabular-nums;
+   cursor: pointer;
+}
+
+.chat-limit {
+   display: inline-flex;
+   align-items: baseline;
+   gap: var(--space-1);
+   white-space: nowrap;
+}
+
+.chat-limit-value {
+   color: var(--color-text);
+   font-weight: 600;
+}
+
+.chat-limit[data-level='high'] .chat-limit-value {
+   color: var(--color-warning);
+}
+
+.chat-limit[data-level='full'] .chat-limit-value {
+   color: var(--color-danger);
+}
+
+.chat-limit[data-active='false'] .chat-limit-value,
+.chat-limit[data-active='false'] {
+   color: var(--color-text-faint);
+}
+
+@media (hover: hover) {
+   .chat-limits:hover .chat-limit-name {
+      text-decoration: underline;
+   }
+}

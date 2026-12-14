@@ -1,28 +1,41 @@
-import { ArrowDown, ArrowUp, Pencil, Plus, Trash2, Zap } from 'lucide-react';
+import { ArrowDown, ArrowUp, Pencil, Trash2, Zap } from 'lucide-react';
 import { useState } from 'react';
 import type { Command, QuickAction } from '../../shared/protocol.ts';
 import { useHub } from '../../entities/hub/hub-store';
 import { t } from '../../shared/i18n';
 import { Sheet } from '../../shared/ui/sheet';
+import { QuickPicker } from './quick-picker';
 import { QuickForm } from './quick-form';
 import '../pickers/pickers.css';
 import './quick-manager.css';
 
-function newAction(): QuickAction {
-   return { id: crypto.randomUUID(), label: '', text: '', agents: [], send: true };
-}
+const ACTION_LIMIT = 50;
 
-// Where quick actions are made: the list of them, and in the same sheet the form for one. They are kept by the hub,
-// so the phone and the computer share them.
-export function QuickManager({ commands }: { commands: Command[] }) {
+export function QuickManager({
+   draft,
+   actions: available,
+   commands,
+   lookup,
+   onRun,
+   disabled,
+}: {
+   draft: string;
+   actions: QuickAction[];
+   commands: Command[];
+   lookup?: (query: string) => Promise<Command[]>;
+   onRun: (text: string, send: boolean, position?: 'start') => void;
+   disabled: boolean;
+}) {
    const actions = useHub((state) => state.quick);
    const save = useHub((state) => state.saveQuick);
    const [open, setOpen] = useState(false);
+   const [managing, setManaging] = useState(false);
    const [editing, setEditing] = useState<QuickAction | null>(null);
    const known = editing !== null && actions.some((action) => action.id === editing.id);
 
    const close = () => {
       setOpen(false);
+      setManaging(false);
       setEditing(null);
    };
 
@@ -52,10 +65,34 @@ export function QuickManager({ commands }: { commands: Command[] }) {
             title={t('quick.title')}
          >
             <Zap className="picker-chip-icon" aria-hidden="true" />
+            {t('quick.shortTitle')}
          </button>
-         <Sheet open={open} title={editing ? t(known ? 'quick.edit' : 'quick.new') : t('quick.title')} onClose={close}>
+         <Sheet
+            open={open}
+            title={editing ? t(known ? 'quick.edit' : 'quick.new') : t(managing ? 'quick.manageTitle' : 'quick.title')}
+            onClose={close}
+         >
             {editing ? (
                <QuickForm key={editing.id} action={editing} commands={commands} onSave={put} onCancel={() => setEditing(null)} />
+            ) : !managing ? (
+               open && (
+                  <QuickPicker
+                     lookup={lookup}
+                     actions={available}
+                     commands={commands}
+                     disabled={disabled}
+                     onRun={(text, send, position) => {
+                        close();
+                        onRun(text, send, position);
+                     }}
+                     onManage={actions.length ? () => setManaging(true) : undefined}
+                     onAdd={
+                        actions.length < ACTION_LIMIT
+                           ? () => setEditing({ id: crypto.randomUUID(), label: '', text: draft.trim(), agents: [], send: false })
+                           : undefined
+                     }
+                  />
+               )
             ) : (
                <div className="quick-manager">
                   {actions.length === 0 && <p className="quick-manager-empty">{t('quick.empty')}</p>}
@@ -114,9 +151,8 @@ export function QuickManager({ commands }: { commands: Command[] }) {
                         ))}
                      </ol>
                   )}
-                  <button className="quick-manager-add" type="button" onClick={() => setEditing(newAction())}>
-                     <Plus className="quick-manager-tool-icon" aria-hidden="true" />
-                     {t('quick.add')}
+                  <button className="quick-manager-add" type="button" onClick={() => setManaging(false)}>
+                     {t('quick.back')}
                   </button>
                </div>
             )}

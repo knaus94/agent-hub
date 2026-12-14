@@ -96,6 +96,7 @@
    --size-content: 780px;
    --size-login: 400px;
    --size-output: 320px;
+   --size-queue-max: 168px;
    --size-composer-max: 200px;
    --size-suggestion-menu: min(320px, 40dvh);
    --size-quick-action: 220px;
@@ -105,6 +106,7 @@
    --size-thought-live: 168px;
    --size-step-marker: 28px;
    --size-step-icon: 14px;
+   --size-meta-icon: 12px;
    --size-limits-dot: 6px;
    --size-limits-track: 6px;
    --size-limits-list: 40dvh;

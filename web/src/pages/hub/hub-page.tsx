@@ -26,22 +26,21 @@ function Placeholder({ waiting }: { waiting: boolean }) {
    );
 }
 
+function PaneContent({ chat }: { chat: Pane }) {
+   const open = useHub((state) => state.sessions.find((item) => item.id === chat));
+   const waiting = useHub((state) => state.connection !== 'open' || state.startedId === chat);
+   if (open) return <Chat session={open} />;
+   if (chat) return <Placeholder waiting={waiting} />;
+   return <NewChatPage />;
+}
+
 // The screen is always chats, as in a chat app: open ones side by side as the width allows, or a new one. The list
 // sits beside them on a wide screen and behind the menu on a phone.
 export function HubPage() {
    const wide = useWide();
-   const startedId = useHub((state) => state.startedId);
-   const sessions = useHub((state) => state.sessions);
    const connection = useHub((state) => state.connection);
    const listHidden = useHub((state) => state.listHidden);
    const list = wide && !listHidden;
-   const pane = (chat: Pane) => {
-      const open = sessions.find((session) => session.id === chat);
-      if (open) return <Chat session={open} />;
-      if (chat) return <Placeholder waiting={connection !== 'open' || chat === startedId} />;
-      return <NewChatPage />;
-   };
-
    return (
       <div className="hub-page" data-layout={list ? 'split' : 'single'}>
          {connection !== 'open' && (
@@ -55,7 +54,7 @@ export function HubPage() {
             </aside>
          )}
          <main className="hub-page-main">
-            <Panes render={pane} />
+            <Panes render={(chat) => <PaneContent chat={chat} />} />
          </main>
          <FileViewer />
          <TransferSheet />

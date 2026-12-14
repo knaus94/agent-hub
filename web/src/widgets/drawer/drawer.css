@@ -13,7 +13,7 @@
 
 .drawer::backdrop {
    background: var(--color-scrim);
-   animation: drawer-fade var(--motion-slow) var(--ease-out);
+   animation: drawer-fade var(--motion-base) var(--ease-out) both;
 }
 
 .drawer-panel {
@@ -24,7 +24,7 @@
    width: var(--size-drawer);
    background: var(--color-surface);
    box-shadow: var(--shadow-raised);
-   animation: drawer-slide var(--motion-slow) var(--ease-out);
+   animation: drawer-slide var(--motion-base) var(--ease-out) both;
 }
 
 @keyframes drawer-slide {

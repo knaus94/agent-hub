@@ -107,11 +107,36 @@
 }
 
 .session-item-meta {
-   overflow: hidden;
+   display: flex;
+   align-items: center;
+   gap: var(--space-2);
+   min-width: 0;
    color: var(--color-text-faint);
    font-size: var(--text-2xs);
-   text-overflow: ellipsis;
    white-space: nowrap;
+}
+
+/* The branch keeps room for the agent beside it. */
+.session-item-branch {
+   display: inline-flex;
+   flex: 0 1 auto;
+   align-items: center;
+   gap: var(--space-1);
+   min-width: 0;
+   max-width: 60%;
+   color: var(--color-text-muted);
+}
+
+.session-item-branch-icon {
+   flex: none;
+   width: var(--size-meta-icon);
+   height: var(--size-meta-icon);
+}
+
+.session-item-meta-text {
+   min-width: 0;
+   overflow: hidden;
+   text-overflow: ellipsis;
 }
 
 @media (prefers-reduced-motion: reduce) {

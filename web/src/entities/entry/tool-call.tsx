@@ -13,7 +13,7 @@ import {
    Wrench,
    X,
 } from 'lucide-react';
-import { memo, useState } from 'react';
+import { memo } from 'react';
 import type { Entry } from '../../shared/protocol.ts';
 import { t } from '../../shared/i18n';
 import { ImageGallery } from '../../shared/ui/image-gallery';
@@ -39,15 +39,14 @@ function kindIcon(kind: string) {
 }
 
 function StatusIcon({ status }: { status: ToolEntry['status'] }) {
-   if (status === 'completed') return <Check className="tool-step-status-icon tool-step-status-icon--done" aria-hidden="true" />;
-   if (status === 'failed') return <X className="tool-step-status-icon tool-step-status-icon--done" aria-hidden="true" />;
+   if (status === 'completed') return <Check className="tool-step-status-icon" aria-hidden="true" />;
+   if (status === 'failed') return <X className="tool-step-status-icon" aria-hidden="true" />;
    return <LoaderCircle className="tool-step-status-icon tool-step-status-icon--spin" aria-hidden="true" />;
 }
 
 // One step of the agent's work, drawn on the timeline's rail of steps.
-export const ToolCall = memo(function ToolCall({ entry }: { entry: ToolEntry }) {
+export const ToolCall = memo(function ToolCall({ entry, open, setOpen }: { entry: ToolEntry; open: boolean; setOpen: (open: boolean) => void }) {
    // The body, with its output and diffs, is drawn only once opened: a long chat holds hundreds of steps.
-   const [open, setOpen] = useState(false);
    const Icon = kindIcon(entry.toolKind);
    const isCommand = entry.toolKind === 'execute' && Boolean(entry.command);
    const title = (isCommand ? entry.command : entry.title) || entry.command || entry.toolKind;
@@ -77,7 +76,7 @@ export const ToolCall = memo(function ToolCall({ entry }: { entry: ToolEntry }) 
             <Icon className="tool-step-icon" />
          </span>
          {hasBody ? (
-            <details className="tool-step-card" onToggle={(event) => setOpen(event.currentTarget.open)}>
+            <details open={open} className="tool-step-card" onToggle={(event) => setOpen(event.currentTarget.open)}>
                <summary className="tool-step-summary tool-step-summary--toggle">{summary}</summary>
                {open && (
                   <div className="tool-step-body">

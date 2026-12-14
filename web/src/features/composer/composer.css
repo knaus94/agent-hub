@@ -37,6 +37,7 @@
 }
 
 .composer-input {
+   field-sizing: content;
    width: 100%;
    min-width: 0;
    max-height: var(--size-composer-max);

@@ -9,6 +9,7 @@
 
 /* Folds by its row height, so the timeline gets the room, not just a hidden composer over it. */
 .chat-dock {
+   flex: none;
    display: grid;
    grid-template-rows: 1fr;
    transition: grid-template-rows var(--motion-base) var(--ease-out);
@@ -20,6 +21,7 @@
 
 .chat-dock[data-docked='false'] > .chat-footer {
    overflow: hidden;
+   padding-block: 0 env(safe-area-inset-bottom);
    opacity: 0;
 }
 
@@ -28,6 +30,7 @@
    min-height: 0;
    transition: opacity var(--motion-fast) var(--ease-out);
    display: grid;
+   grid-template-columns: minmax(0, 1fr);
    gap: var(--space-2);
    width: 100%;
    max-width: var(--size-content);

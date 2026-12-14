@@ -349,11 +349,13 @@ type reuse struct {
 }
 
 type session struct {
-	id        string
-	sourceID  string
-	cwd       *string
-	title     *string
-	updatedAt int64
+	parentID   string
+	childState string
+	id         string
+	sourceID   string
+	cwd        *string
+	title      *string
+	updatedAt  int64
 	// turnAt is when the last turn began. The list is ordered by it: every chunk of a running turn touches
 	// updatedAt, and two chats at work would trade places all the time.
 	turnAt    int64
@@ -367,12 +369,14 @@ type session struct {
 	reuse        *reuse
 	prompts      map[string]struct{}
 	// Zed closed the session: its agent process no longer holds it, so nothing can be sent to it there.
-	closed  bool
-	options []option
-	modeID  *string
-	model   *string
-	context *protocol.Context
-	plan    []protocol.PlanItem
+	closed      bool
+	options     []option
+	modeID      *string
+	model       *string
+	context     *protocol.Context
+	compactDue  bool
+	compactSent bool
+	plan        []protocol.PlanItem
 	// commands are the slash commands the agent advertises; pending holds the indexes of unanswered questions.
 	commands []protocol.Command
 	pending  map[int]bool
@@ -384,9 +388,10 @@ const outputLimit = 64 * 1024
 
 // Changes is what happened since the last flush: summaries to resend, timelines to resend whole, entries to patch.
 type Changes struct {
-	Sessions bool
-	Resets   map[string]bool
-	Patches  map[string]map[int]bool
+	Sessions  bool // list membership or order may have changed
+	Summaries map[string]bool
+	Resets    map[string]bool
+	Patches   map[string]map[int]bool
 	// Commands and Options name the sessions whose slash commands or settings changed.
 	Commands map[string]bool
 	Options  map[string]bool
@@ -405,12 +410,15 @@ type Alert struct {
 }
 
 func newChanges() Changes {
-	return Changes{Resets: map[string]bool{}, Patches: map[string]map[int]bool{}, Commands: map[string]bool{}, Options: map[string]bool{}}
+	return Changes{Summaries: map[string]bool{}, Resets: map[string]bool{}, Patches: map[string]map[int]bool{}, Commands: map[string]bool{}, Options: map[string]bool{}}
 }
 
 // Timeline builds every session's timeline from the ACP traffic relays report, the way Zed builds its thread view.
 // It is not safe for concurrent use.
 type Timeline struct {
+	titles     map[string]string
+	favorites  map[string]bool
+	compaction map[string]int
 	sources    map[string]*source
 	sessions   map[string]*session
 	order      []string
@@ -418,14 +426,15 @@ type Timeline struct {
 	owned      map[string]bool
 	// hidden are sessions not listed: chats prepared for the new-chat screen that nothing was sent to yet.
 	hidden map[string]bool
-	// A chat is archived when the web app archived it or Zed did. Zed rewrites a thread's flag from memory whenever
-	// the thread changes, so its 0 does not undo an archive made here; only restoring it here does.
-	archived    map[string]bool
-	zedArchived map[string]bool
+	// A chat Zed lists is archived and named as zed says; any other is archived as archived says.
+	archived map[string]bool
+	zed      map[string]zedThread
 	// handed maps a chat Zed took over to the hub's agent process that held it; that process's late updates are dropped.
-	handed  map[string]string
-	changes Changes
-	now     func() int64
+	handed map[string]string
+	// worktrees are the directories chats work in that were looked at, with the worktree each is, or nil.
+	worktrees map[string]*protocol.Worktree
+	changes   Changes
+	now       func() int64
 }
 
 func NewTimeline() *Timeline {
@@ -435,8 +444,11 @@ func NewTimeline() *Timeline {
 		pendingCut: map[string]bool{},
 		owned:      map[string]bool{},
 		hidden:     map[string]bool{},
+		favorites:  map[string]bool{},
+		compaction: map[string]int{},
 		archived:   map[string]bool{},
 		handed:     map[string]string{},
+		worktrees:  map[string]*protocol.Worktree{},
 		changes:    newChanges(),
 		now:        func() int64 { return time.Now().UnixMilli() },
 	}
@@ -622,8 +634,22 @@ func (t *Timeline) Summaries() []protocol.SessionSummary {
 	return summaries
 }
 
+// ChangedSummaries are replacements for visible rows whose position in the list stayed the same.
+func (t *Timeline) ChangedSummaries(ids map[string]bool) []protocol.SessionSummary {
+	list := make([]protocol.SessionSummary, 0, len(ids))
+	for id := range ids {
+		if s := t.sessions[id]; s != nil && !t.hidden[id] {
+			list = append(list, t.summary(s))
+		}
+	}
+	return list
+}
+
 // Hide keeps a session out of the list until Show; it may be called before the session's first line arrives.
 func (t *Timeline) Hide(sessionID string) {
+	if t.sessions[sessionID] != nil && !t.hidden[sessionID] {
+		t.changes.Sessions = true
+	}
 	t.hidden[sessionID] = true
 }
 
@@ -632,21 +658,26 @@ func (t *Timeline) Archive(sessionID string, archived bool) bool {
 	if t.sessions[sessionID] == nil {
 		return false
 	}
-	if archived {
+	if thread, listed := t.zed[sessionID]; listed {
+		thread.archived = archived
+		t.zed[sessionID] = thread
+	} else if archived {
 		t.archived[sessionID] = true
 	} else {
 		delete(t.archived, sessionID)
-		delete(t.zedArchived, sessionID)
 	}
-	t.changes.Sessions = true
+	t.changes.Summaries[sessionID] = true
 	return true
 }
 
 func (t *Timeline) IsArchived(sessionID string) bool {
-	return t.archived[sessionID] || t.zedArchived[sessionID]
+	if thread, listed := t.zed[sessionID]; listed {
+		return thread.archived
+	}
+	return t.archived[sessionID]
 }
 
-// ArchivedHere lists the sessions archived in the web app, to keep across restarts.
+// ArchivedHere lists the sessions archived in the web app that Zed does not list, to keep across restarts.
 func (t *Timeline) ArchivedHere() []string {
 	return slices.Sorted(maps.Keys(t.archived))
 }
@@ -657,12 +688,50 @@ func (t *Timeline) RestoreArchive(ids []string) {
 	}
 }
 
-// SetZedArchived takes the sessions Zed lists as archived.
-func (t *Timeline) SetZedArchived(archived map[string]bool) {
-	if !maps.Equal(archived, t.zedArchived) {
-		t.zedArchived = archived
-		t.changes.Sessions = true
+// SetZedThreads takes every session Zed lists. One archived here before Zed listed it now goes by Zed's flag, and one
+// whose folder the hub never saw, such as one Zed opened before the hub ran, works in Zed's.
+func (t *Timeline) SetZedThreads(threads map[string]zedThread) {
+	type shown struct {
+		archived bool
+		title    string
 	}
+	before := make(map[string]shown, len(t.sessions))
+	for id, s := range t.sessions {
+		before[id] = shown{t.IsArchived(id), deref(t.zedTitle(id))}
+		if thread, listed := threads[id]; listed && s.cwd == nil && thread.folder != "" {
+			folder := thread.folder
+			s.cwd = &folder
+			t.changes.Summaries[id] = true
+		}
+	}
+	for id := range t.archived {
+		if _, listed := threads[id]; listed {
+			delete(t.archived, id)
+		}
+	}
+	t.zed = threads
+	for id, was := range before {
+		if was != (shown{t.IsArchived(id), deref(t.zedTitle(id))}) {
+			t.changes.Summaries[id] = true
+		}
+	}
+}
+
+// zedTitle is the name a chat was given in Zed, or nil.
+func (t *Timeline) zedTitle(sessionID string) *string {
+	if title := t.zed[sessionID].title; title != "" {
+		return &title
+	}
+	return nil
+}
+
+// Rename names a chat here; one Zed lists takes the name at once, before Zed has it.
+func (t *Timeline) Rename(sessionID, title string) {
+	if thread, listed := t.zed[sessionID]; listed {
+		thread.title = title
+		t.zed[sessionID] = thread
+	}
+	t.changes.Summaries[sessionID] = true
 }
 
 func (t *Timeline) Show(sessionID string) {
@@ -730,6 +799,12 @@ func firstLine(text string) string {
 func (t *Timeline) summary(s *session) protocol.SessionSummary {
 	src := t.sources[s.sourceID]
 	title := s.title
+	if name, ok := t.titles[s.id]; ok {
+		title = &name
+	}
+	if name := t.zedTitle(s.id); name != nil {
+		title = name
+	}
 	if title == nil {
 		for _, e := range s.entries {
 			if user, ok := e.(protocol.UserEntry); ok {
@@ -740,7 +815,7 @@ func (t *Timeline) summary(s *session) protocol.SessionSummary {
 		}
 	}
 	status := "idle"
-	if len(s.prompts) > 0 {
+	if len(s.prompts) > 0 || s.childState == "running" || s.childState == "requires_action" {
 		status = "running"
 	}
 	model := s.model
@@ -748,16 +823,30 @@ func (t *Timeline) summary(s *session) protocol.SessionSummary {
 		model = optionLabel(s.options, "model", nil)
 	}
 	activity, preview := latestStep(s.entries, status == "running")
-	if len(s.pending) > 0 {
+	if len(s.pending) > 0 || s.childState == "requires_action" {
 		waiting := "waiting"
 		activity = &waiting
 	}
-	return protocol.SessionSummary{
-		ID: s.id, Agent: src.agent, Label: src.label, Account: src.account, Cwd: s.cwd, Title: title, Status: status,
-		Activity: activity, Preview: preview, Online: src.online && !s.closed, UpdatedAt: s.updatedAt, Model: model,
-		Mode: optionLabel(s.options, "mode", s.modeID), Context: s.context, Plan: s.plan,
-		Archived: t.IsArchived(s.id), Attach: src.attach(),
+	var worktree *protocol.Worktree
+	if s.cwd != nil {
+		worktree = t.worktree(*s.cwd)
 	}
+	return protocol.SessionSummary{
+		ID: s.id, ParentID: s.parentID, ChildState: s.childState, Agent: src.agent, Label: src.label, Account: src.account, Cwd: s.cwd, Title: title, Status: status,
+		Activity: activity, Preview: preview, Online: src.online && !s.closed, UpdatedAt: s.updatedAt, Model: model,
+		Mode: optionLabel(s.options, "mode", s.modeID), Context: s.context, CompactPercent: t.compaction[s.id], Plan: s.plan,
+		Archived: t.IsArchived(s.id), Favorite: t.favorites[s.id], Attach: src.attach(), Worktree: worktree,
+	}
+}
+
+// worktree reads a directory once: a worktree keeps its project, and the branch in it seldom changes.
+func (t *Timeline) worktree(dir string) *protocol.Worktree {
+	w, known := t.worktrees[dir]
+	if !known {
+		w = worktreeOf(dir)
+		t.worktrees[dir] = w
+	}
+	return w
 }
 
 func (src *source) attach() protocol.Attach {
@@ -847,7 +936,7 @@ func (t *Timeline) ensure(sessionID string, src *source, cwd *string) *session {
 
 func (t *Timeline) touch(s *session) {
 	s.updatedAt = t.now()
-	t.changes.Sessions = true
+	t.changes.Summaries[s.id] = true
 }
 
 func (t *Timeline) nextID(s *session) string {
@@ -912,6 +1001,7 @@ func (t *Timeline) fromClient(src *source, from string, m *message) {
 		}
 		s := t.ensure(sessionID, src, params.str("cwd"))
 		s.closed = false
+		s.context, s.compactDue, s.compactSent = nil, false, false
 		if m.Method == "session/load" {
 			// The agent replays the whole conversation next.
 			s.entries = []protocol.Entry{}
@@ -942,7 +1032,11 @@ func (t *Timeline) fromClient(src *source, from string, m *message) {
 			s = t.ensure(sessionID, src, nil)
 		}
 		s.turnAt = t.now()
+		t.changes.Sessions = true
 		text := promptText(params["prompt"])
+		if isCompactPrompt(text) {
+			s.compactDue, s.compactSent = false, true
+		}
 		if s.reuse != nil && s.reuse.text == text && s.reuse.index < len(s.entries) {
 			// A steer that found no running turn comes back as this prompt; keep its message.
 			if user, ok := s.entries[s.reuse.index].(protocol.UserEntry); ok {
@@ -1075,7 +1169,11 @@ func (t *Timeline) agentReply(src *source, m *message) {
 // a mode update; whichever came last is current.
 func (t *Timeline) configure(s *session, result fields) {
 	if values, ok := result.array("configOptions"); ok {
+		old := findOption(s.options, "model")
 		s.options = parseOptions(values)
+		if model := findOption(s.options, "model"); old != nil && model != nil && deref(old.current) != deref(model.current) {
+			s.context, s.compactDue, s.compactSent = nil, false, false
+		}
 		t.changes.Options[s.id] = true
 	}
 	if found := findOption(s.options, "mode"); found != nil && found.current != nil {
@@ -1112,8 +1210,62 @@ func (t *Timeline) fromAgent(src *source, m *message) {
 	}
 }
 
+// A parent announces its children's IDs separately from the updates streamed on each child.
+func (t *Timeline) subagent(parent *session, kind string, update fields) {
+	id := deref(update.str("sessionId"))
+	title := update.str("title")
+	if kind != "subagent_update" {
+		id = deref(update.str("subagentSessionId"))
+		title = update.str("name")
+	}
+	if id == "" || id == parent.id {
+		return
+	}
+	child := t.ensure(id, t.sources[parent.sourceID], update.str("cwd"))
+	child.parentID = parent.id
+	if child.cwd == nil {
+		child.cwd = parent.cwd
+	}
+	if title != nil && *title != "" {
+		child.title = title
+	}
+	switch kind {
+	case "subagent_spawned":
+		child.childState = "running"
+	case "subagent_state_update":
+		child.childState = deref(update.str("state"))
+	default:
+		child.setChildState(update.object("state"))
+	}
+	t.touch(child)
+}
+
+func (s *session) setChildState(state fields) {
+	if value := state.str("state"); value != nil {
+		s.childState = *value
+		if *value == "idle" {
+			switch deref(state.str("stopReason")) {
+			case "end_turn":
+				s.childState = "completed"
+			case "error":
+				s.childState = "failed"
+			case "cancelled":
+				s.childState = "cancelled"
+			}
+		}
+	}
+}
+
 func (t *Timeline) reduce(s *session, update fields) {
-	switch deref(update.str("sessionUpdate")) {
+	kind := deref(update.str("sessionUpdate"))
+	switch kind {
+	case "subagent_update", "subagent_spawned", "subagent_state_update":
+		t.subagent(s, kind, update)
+	case "state_update":
+		if s.parentID != "" {
+			s.setChildState(update)
+			t.touch(s)
+		}
 	case "user_message_chunk":
 		content := update["content"]
 		if image := imageOf(content); image != nil {
@@ -1153,8 +1305,18 @@ func (t *Timeline) reduce(s *session, update fields) {
 		t.configure(s, fields{"configOptions": update["configOptions"]})
 	case "usage_update":
 		used, size := update.number("used"), update.number("size")
-		if used != nil && size != nil && *size != 0 {
+		if used != nil && size != nil && *used >= 0 && *size > 0 {
+			if s.context != nil && s.context.Size != *size {
+				s.compactSent = false
+			}
 			s.context = &protocol.Context{Used: *used, Size: *size}
+			above := aboveThreshold(s.context, t.compaction[s.id])
+			if !above {
+				s.compactSent = false
+			}
+			s.compactDue = t.sources[s.sourceID].live && !s.replaying && above && !s.compactSent
+		} else {
+			s.context, s.compactDue = nil, false
 		}
 		if model := update.object("_meta").str("_claude/model"); model != nil && *model != "" && optionLabel(s.options, "model", nil) == nil {
 			s.model = model

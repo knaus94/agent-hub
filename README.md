@@ -5,20 +5,23 @@ Watch and steer the agent chats of the [Zed](https://zed.dev) editor from your p
 agent-hub sits between Zed and its ACP agents (Claude Code, Codex and others). From a phone or another computer you can:
 
 - follow every running chat live: messages, reasoning, tool calls, diffs and terminal output;
-- add a correction to a turn while it runs, or send the next message;
+- queue follow-up messages across devices, send a correction into the current turn, or edit or remove a waiting message;
 - answer the agent's questions and permission requests;
 - start new chats in any project, with the agent's own models, effort levels, modes and slash commands;
-- see how much of the week each Claude and Codex subscription has spent, with a forecast;
+- start a chat on another branch of a project, so chats in one project work on several branches at once: the hub finds
+  the branch's git worktree or makes one, of a new branch too;
+- set an automatic compaction threshold per chat in its context meter. The hub uses the window size the agent reports and runs its advertised `/compact` between turns;
+- see five-hour and weekly subscription usage beside the current chat’s context, with reset times and a weekly forecast;
 - open up to four chats side by side on a wide screen: drag one from the list, Ctrl-click it or use its "open beside" button;
 - read the Markdown files a chat mentions, such as plans and briefs, rendered: tap the path in the agent's message;
 - attach pictures, PDFs and text files from the phone, and files of the project after `@`, as Zed does;
-- archive chats, keep quick-action buttons, dictate by voice and get push notifications when a turn ends.
+- rename, archive and favorite chats, keep quick-action buttons, dictate by voice and get push notifications when a turn ends.
 
 The web app's interface is in Russian for now.
 
 ## How it works
 
-- **Relay.** `agent-hub install` rewrites each agent in Zed's `agent_servers` settings to start through `agent-hub relay`, which passes Zed's traffic through unchanged and lets the hub watch and add to it. Zed's old settings are kept next to the file.
+- **Relay.** `agent-hub install` rewrites each agent in Zed's `agent_servers` settings to start through `agent-hub relay`, which passes Zed's traffic through unchanged and lets the hub watch and add to it. Zed's old settings are kept next to the file. An agent added to Zed later is wrapped by the running hub the same way and offered for new chats at once.
 - **Hub.** A user service on `127.0.0.1:8790` that rebuilds every chat from that traffic and serves the web app. Chats started from the web run in agent processes the hub starts itself, with Zed's command and settings, and are added to Zed's thread list.
 - **Remote access.** A Cloudflare tunnel: a temporary `*.trycloudflare.com` address, or a permanent name on your own Cloudflare domain. Nothing listens on a public port.
 - **GNOME indicator.** An optional top bar button to turn remote access on and off and open ports of local dev servers.
@@ -58,6 +61,15 @@ To let an AI coding agent do the installation and setup, give it [docs/install-p
 4. **Phone.** Open the address and log in with a code. On an iPhone, add the page to the Home Screen, open it from there and turn notifications on with the bell in the chat list.
 5. **Voice, optional.** `agent-hub voice voicekey`, or `agent-hub voice http <url> [model]` for a Whisper-compatible server (its key, if any, from `AGENT_HUB_VOICE_KEY`). Off by default.
 
+## Archive and favorites
+
+A chat archived in the web app is archived in Zed's thread list as well, and one archived or restored in Zed follows in
+the web app within five seconds. A Zed already running reads the list only when it starts and may write its own copy
+of a thread back meanwhile, so the hub keeps its own archive in force until Zed starts again.
+
+Favorite chats, marked from a chat's menu or its row in the list, are listed first, on every device. Zed has no such
+mark.
+
 ## Commands
 
 ```text
@@ -79,8 +91,8 @@ agent-hub voice [off | voicekey | http <url> [model]]   voice input, off by defa
 - `agent-hub share` publishes a local port with no login at all.
 - Notifications show the chat's title and the agent's question on the lock screen.
 - For the limits, the hub reads the Claude Code and Codex logins in the agents' config directories (`CLAUDE_CONFIG_DIR`, `CODEX_HOME` or their defaults) and asks the same usage endpoints the CLIs use, at most every five minutes while the web app is open. It never renews a token, and agents given an API key are left out.
-- A path to a Markdown file in a chat opens that file through the hub. It serves only `.md` and `.markdown` files, up to 1 MB, inside the directory the chat works in; symbolic links and `..` cannot lead out of it.
-- Attachments are uploaded to the hub with a one-time ticket from the logged-in socket and go into the agent's prompt; nothing is written to disk. The hub tells a file's kind by its bytes and takes pictures, PDFs and text up to 3 MB each, 4 MB in all. After `@` it lists the files of the chat's directory (`git ls-files` in a repository), and a link goes only to a regular file inside it.
+- A logged-in device can open any regular `.md` or `.markdown` file the hub user can read, up to 1 MiB, including files outside the project. Relative paths start in the chat's working directory. Paths starting with `~/` start in the user's home directory.
+- Attachments are uploaded to the hub with a one-time ticket from the logged-in socket and go into the agent's prompt. Queued attachments stay on the hub until delivery or removal. The hub tells a file's kind by its bytes and takes pictures, PDFs and text up to 3 MB each, 4 MB in all. After `@` it lists the files of the chat's directory (`git ls-files` in a repository), and a link goes only to a regular file inside it.
 
 ## Files
 
@@ -91,7 +103,13 @@ Everything the hub keeps is in `~/.config/agent-hub`, readable by you only:
 | `config.json` | the local token, the permanent address, voice settings |
 | `otp.json`, `devices.json` | the authenticator secret and the logged-in devices |
 | `push.json` | the notification key and subscriptions |
-| `quick.json`, `archive.json` | quick actions and chats archived from the web |
+| `quick.json`, `titles.json`, `favorites.json` | quick actions, custom chat names and favorite chats |
+| `compaction.json` | per-chat thresholds as a percentage of the current context window |
+| `queue/` | pending messages and attachments, in sending order per chat; an interrupted delivery waits for manual review |
+| `archive.json` | chats archived here that Zed does not list, and archive flags Zed has yet to read |
+
+A chat started on another branch works in a git worktree the hub makes where Zed makes its own by default:
+`worktrees/<project>/<branch>` beside the project. It stays until removed with `git worktree remove`.
 
 Cloudflare's tunnel credentials are in `~/.cloudflared`. The installer also edits `~/.config/zed/settings.json` (backup `settings.json.before-agent-hub-*`), adds chats started from the web to Zed's thread list, and installs `~/.config/systemd/user/agent-hub*.service`, `~/.local/share/applications/agent-hub.desktop` and the GNOME extension `agent-hub@knaus94`.
 

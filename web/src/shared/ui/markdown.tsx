@@ -3,7 +3,7 @@ import Markdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import './markdown.css';
 
-// Opens a Markdown file of the project. base is the path of the document being read, which its relative links start
+// Opens a Markdown file. base is the path of the document being read, which its relative links start
 // from; in a chat it is empty and paths start from the project.
 export const MarkdownFiles = createContext<{ open: (path: string) => void; base: string } | null>(null);
 
@@ -15,11 +15,11 @@ function markdownPath(text: string) {
 
 // nearPath resolves a link's path against the document it is in.
 function nearPath(base: string, path: string) {
-   if (path.startsWith('/')) return path;
+   if (path.startsWith('/') || path.startsWith('~/')) return path;
    const parts = base.split('/').slice(0, -1);
    for (const part of path.split('/')) {
       const last = parts.at(-1);
-      if (part === '..' && last !== undefined && last !== '' && last !== '..') parts.pop();
+      if (part === '..' && last !== undefined && last !== '' && last !== '..' && !(last === '~' && parts.length === 1)) parts.pop();
       else if (part !== '.' && part !== '') parts.push(part);
    }
    return parts.join('/');

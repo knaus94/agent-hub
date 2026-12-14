@@ -192,7 +192,7 @@ func (r *Relay) requestAgent(method string, params any) json.RawMessage {
 // configure changes a session setting, and shows the client the settings the agent answered with, since the client
 // never sees the reply to a request it did not send.
 func (r *Relay) configure(sessionID, configID string, value json.RawMessage) json.RawMessage {
-	reply := r.requestAgent("session/set_config_option", map[string]any{"sessionId": sessionID, "configId": configID, "value": value})
+	reply := r.requestAgent("session/set_config_option", ConfigParams(sessionID, configID, value))
 	var answer struct {
 		Result struct {
 			ConfigOptions json.RawMessage `json:"configOptions"`
@@ -202,6 +202,17 @@ func (r *Relay) configure(sessionID, configID string, value json.RawMessage) jso
 		r.updateClient(sessionID, map[string]any{"sessionUpdate": "config_option_update", "configOptions": answer.Result.ConfigOptions})
 	}
 	return reply
+}
+
+// ConfigParams are the params of session/set_config_option. ACP takes a switch's true or false only with its type
+// named; without it the value must be a choice's id, and agents refuse a switch as invalid params.
+func ConfigParams(sessionID, configID string, value json.RawMessage) map[string]any {
+	params := map[string]any{"sessionId": sessionID, "configId": configID, "value": value}
+	var flag bool
+	if json.Unmarshal(value, &flag) == nil {
+		params["type"] = "boolean"
+	}
+	return params
 }
 
 // echoUserMessage shows the client a prompt it did not send, so its thread has the user's message.

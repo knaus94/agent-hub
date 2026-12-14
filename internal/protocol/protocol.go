@@ -94,25 +94,39 @@ type Context struct {
 }
 
 type SessionSummary struct {
-	ID      string  `json:"id"`
-	Agent   string  `json:"agent"`
-	Label   string  `json:"label"`
-	Account *string `json:"account"`
-	Cwd     *string `json:"cwd"`
-	Title   *string `json:"title"`
-	Status  string  `json:"status"`
+	ParentID   string  `json:"parentId,omitempty"`
+	ChildState string  `json:"childState,omitempty"`
+	ID         string  `json:"id"`
+	Agent      string  `json:"agent"`
+	Label      string  `json:"label"`
+	Account    *string `json:"account"`
+	Cwd        *string `json:"cwd"`
+	Title      *string `json:"title"`
+	Status     string  `json:"status"`
 	// Activity is what a running turn is doing now: "thinking", "tool" or "writing"; nil while idle.
 	Activity *string `json:"activity"`
 	// Preview is one line about the latest step: the thought, the command, or the reply.
-	Preview   *string    `json:"preview"`
-	Online    bool       `json:"online"`
-	UpdatedAt int64      `json:"updatedAt"`
-	Model     *string    `json:"model"`
-	Mode      *string    `json:"mode"`
-	Context   *Context   `json:"context"`
-	Plan      []PlanItem `json:"plan"`
-	Archived  bool       `json:"archived"`
-	Attach    Attach     `json:"attach"`
+	Preview        *string    `json:"preview"`
+	Online         bool       `json:"online"`
+	UpdatedAt      int64      `json:"updatedAt"`
+	Model          *string    `json:"model"`
+	Mode           *string    `json:"mode"`
+	Context        *Context   `json:"context"`
+	CompactPercent int        `json:"compactPercent"`
+	Plan           []PlanItem `json:"plan"`
+	Archived       bool       `json:"archived"`
+	// Favorite chats are listed first.
+	Favorite bool   `json:"favorite"`
+	Attach   Attach `json:"attach"`
+	// Worktree is set when the chat works in a git worktree of a project rather than in the project itself.
+	Worktree *Worktree `json:"worktree"`
+}
+
+// Worktree is a project's git worktree: Project is the path of the project's own checkout, Branch the branch checked
+// out, nil when none is.
+type Worktree struct {
+	Project string  `json:"project"`
+	Branch  *string `json:"branch"`
 }
 
 // Attach is what a message to a chat may carry besides text: links to project files once its relay passes them on,
@@ -135,9 +149,10 @@ type QuickAction struct {
 
 // LimitAccount is a subscription account the agents use, with how much of its limits is spent.
 type LimitAccount struct {
-	ID    string `json:"id"`
-	Agent string `json:"agent"`
-	Email string `json:"email"`
+	Labels []string `json:"labels"`
+	ID     string   `json:"id"`
+	Agent  string   `json:"agent"`
+	Email  string   `json:"email"`
 	// Error is "login" when the CLI has to sign in again and "unavailable" when the service did not answer; Limits
 	// are then the last ones read, at Checked (Unix milliseconds).
 	Error   string  `json:"error,omitempty"`
@@ -145,9 +160,9 @@ type LimitAccount struct {
 	Limits  []Limit `json:"limits"`
 }
 
-// Limit is one limit of an account: the whole subscription's week, or a model's own share of it.
+// Limit describes a subscription window or a model's share of it.
 type Limit struct {
-	// Kind is "week" or "model", the model named by Model.
+	// Kind is "short" (five hours), "week" or "model", the model named by Model.
 	Kind    string  `json:"kind"`
 	Model   string  `json:"model,omitempty"`
 	Percent float64 `json:"percent"`
@@ -233,3 +248,11 @@ type QuestionEntry struct {
 }
 
 func (QuestionEntry) entry() {}
+
+type QueueItem struct {
+	Editor string   `json:"editor,omitempty"`
+	ID     string   `json:"id"`
+	Text   string   `json:"text"`
+	Files  []string `json:"files,omitempty"`
+	Review bool     `json:"review"`
+}

@@ -17,7 +17,7 @@ const PICTURE_BYTES = 1 << 20;
 const PICTURES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 
 // Why attachments cannot go, and the file it is about: the hub's reasons, and those found before asking it.
-const CODES = ['unsupported', 'large', 'total', 'many', 'missing', 'offline', 'invalid', 'connection'] as const;
+const CODES = ['unsupported', 'large', 'total', 'many', 'missing', 'offline', 'invalid', 'connection', 'queue-failed'] as const;
 export type AttachCode = (typeof CODES)[number];
 
 export class AttachError extends Error {
@@ -76,16 +76,30 @@ export function release(attachments: Attachment[]) {
    for (const attachment of attachments) if (attachment.kind === 'picture') URL.revokeObjectURL(attachment.url);
 }
 
-// sendWithAttachments sends a message with its attachments in one upload; the hub then sends it on as it sends any.
-export async function sendWithAttachments(sessionId: string, text: string, attachments: Attachment[]) {
+// Queuing is acknowledged by the hub after the message and any attachments are saved.
+export async function uploadMessage(sessionId: string, text: string, attachments: Attachment[], mode: 'queue' | 'now') {
    const total = attachments.reduce((sum, attachment) => sum + (attachment.kind === 'link' ? 0 : attachment.blob.size), 0);
    if (total > TOTAL_LIMIT) throw new AttachError('total');
    const form = new FormData();
    form.set('sessionId', sessionId);
    form.set('text', text);
+   form.set('mode', mode);
    for (const attachment of attachments)
       if (attachment.kind === 'link') form.append('link', attachment.path);
       else form.append('file', attachment.blob, attachment.name);
+   await sendForm(form);
+}
+
+export function editQueuedMessage(sessionId: string, entryId: string, text: string) {
+   const form = new FormData();
+   form.set('mode', 'edit');
+   form.set('sessionId', sessionId);
+   form.set('entryId', entryId);
+   form.set('text', text);
+   return sendForm(form);
+}
+
+async function sendForm(form: FormData) {
    const ticket = await uploadTicket().catch(() => {
       throw new AttachError('connection');
    });
